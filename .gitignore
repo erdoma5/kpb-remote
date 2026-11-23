@@ -1,0 +1,8 @@
+/.build/
+/dist/
+/mac/.build/
+/android/.gradle/
+/android/.idea/
+/android/local.properties
+/android/**/build/
+.DS_Store

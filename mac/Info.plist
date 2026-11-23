@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>app.kpb.remote.mac</string>
+    <key>CFBundleExecutable</key><string>KPBRemote</string>
+    <key>CFBundleName</key><string>KPB Remote</string>
+    <key>CFBundleIconFile</key><string>KPBRemote.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.5.3</string>
+    <key>CFBundleVersion</key><string>29</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSLocalNetworkUsageDescription</key><string>接收同一 Wi-Fi 上已配对 KPB 的按键和麦克风音频。</string>
+    <key>NSBonjourServices</key><array><string>_kpbremote._tcp</string></array>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>

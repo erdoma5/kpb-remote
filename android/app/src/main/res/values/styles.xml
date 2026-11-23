@@ -1,0 +1,11 @@
+<resources>
+    <style name="KpbTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#A8E3C8</item>
+        <item name="android:colorButtonNormal">#243532</item>
+        <item name="android:windowBackground">#10181A</item>
+        <item name="android:statusBarColor">#10181A</item>
+        <item name="android:navigationBarColor">#10181A</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
