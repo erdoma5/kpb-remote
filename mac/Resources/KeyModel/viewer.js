@@ -16,6 +16,8 @@
     const pointer = new T.Vector2();
     const swing = new T.Quaternion();
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const cameraDuration = 320;
+    const pulseDuration = 115;
     let scene, renderer, camera, orbit, model, rocker, indicator;
     let activeID = null;
     let cameraMove = null;
@@ -246,7 +248,15 @@
         const to = new T.Spherical(1, phi, from.theta + shortest);
         to.radius = fitDistance(to);
         cameraMove = immediate || reducedMotion.matches ? null : { from, to, started: performance.now() };
-        if (!cameraMove) setCamera(to);
+        if (cameraMove) {
+            // A short press should still be visible when its side of the model comes into view.
+            const end = cameraMove.started + cameraDuration + pulseDuration;
+            for (const key of keys.values()) {
+                if (key.pulseUntil > cameraMove.started) key.pulseUntil = Math.max(key.pulseUntil, end);
+            }
+        } else {
+            setCamera(to);
+        }
         scheduleFrame();
     }
 
@@ -272,10 +282,18 @@
         scheduleFrame();
     }
 
+    function resetKeys() {
+        held.clear();
+        for (const key of keys.values()) key.pulseUntil = 0;
+        scheduleFrame();
+    }
+
     function pulse(id) {
         const key = keys.get(id);
         if (!key) return;
-        key.pulseUntil = performance.now() + 115;
+        const now = performance.now();
+        const cameraEnd = cameraMove ? cameraMove.started + cameraDuration : now;
+        key.pulseUntil = Math.max(now, cameraEnd) + pulseDuration;
         scheduleFrame();
     }
 
@@ -310,7 +328,7 @@
     function frame(now) {
         framePending = false;
         if (cameraMove) {
-            const t = Math.min(1, (now - cameraMove.started) / 320);
+            const t = T.MathUtils.clamp((now - cameraMove.started) / cameraDuration, 0, 1);
             const f = t * t * (3 - 2 * t);
             const { from, to } = cameraMove;
             setCamera(new T.Spherical(T.MathUtils.lerp(from.radius, to.radius, f),
@@ -324,7 +342,7 @@
 
     try {
         setup();
-        window.kpbViewer = { load, setFinish, select, setView, setHeld, pulse, setAccent };
+        window.kpbViewer = { load, setFinish, select, setView, setHeld, resetKeys, pulse, setAccent };
     } catch (error) {
         send({ type: "error", message: "3D 视图无法启动，可切换到简图。" });
     }

@@ -39,9 +39,12 @@ struct KeySettingsView: View {
                 .frame(minWidth: 260, idealWidth: 285, maxWidth: 340, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .onChange(of: model.lastKey) { _, key in
-            guard let key, showModel else { return }
-            switch key {
+        .onChange(of: wantsKeyPreview, initial: true) { _, visible in
+            model.setKeyPreviewVisible(visible)
+        }
+        .onChange(of: model.keyPreview.lastPress) { _, press in
+            guard let press, wantsKeyPreview else { return }
+            switch press.key {
             case .l1, .l2, .r1, .r2: angle = .rear
             case .a, .b, .x, .y, .up, .down, .left, .right, .start, .select, .aya, .equal: angle = .front
             case .custom1, .custom2: angle = .left
@@ -51,14 +54,14 @@ struct KeySettingsView: View {
         .onChange(of: angle) { _, _ in cameraRequest = UUID() }
         .onChange(of: selected) { _, _ in selectedChordID = nil }
         .onChange(of: showModel) { _, enabled in
-            if enabled {
-                modelReady = false
-                modelError = nil
-            } else {
-                resetDemo()
-            }
+            modelReady = false
+            modelError = nil
+            if !enabled { resetDemo() }
         }
-        .onDisappear(perform: resetDemo)
+        .onDisappear {
+            model.setKeyPreviewVisible(false)
+            resetDemo()
+        }
         .onChange(of: isVisible) { _, visible in
             if !visible { resetDemo() }
         }
@@ -147,7 +150,8 @@ struct KeySettingsView: View {
     private var modelStage: some View {
         ZStack {
             KeyModelView(selection: $selected, finish: finish, angle: angle, cameraRequest: cameraRequest,
-                         held: activeModelKeys, pulse: model.previewPulse) { error in
+                         held: activeModelKeys, pulses: model.keyPreview.pulses,
+                         keysReset: model.keyPreview.resetID) { error in
                 modelReady = error == nil
                 modelError = error
             }
@@ -195,9 +199,11 @@ struct KeySettingsView: View {
     }
 
     private var activeModelKeys: [KPBKey] {
-        model.previewHeldKeys.union([model.previewHeldKey, simulatedKey].compactMap { $0 })
+        model.keyPreview.held.union([simulatedKey].compactMap { $0 })
             .sorted { $0.rawValue < $1.rawValue }
     }
+
+    private var wantsKeyPreview: Bool { isVisible && showModel && modelReady }
 
     private var selectedAction: Binding<SingleKeyChoice> {
         Binding(get: {

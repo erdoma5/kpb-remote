@@ -5,4 +5,12 @@
 /android/.idea/
 /android/local.properties
 /android/**/build/
+/assets/images/
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
 .DS_Store

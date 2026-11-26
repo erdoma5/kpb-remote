@@ -35,7 +35,7 @@ final class RemoteModel: ObservableObject {
         let keys: String
     }
 
-    let screen = ScreenBroadcast()
+    let screen: ScreenBroadcast
     @Published private(set) var connected = false
     @Published private(set) var listening = false
     @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
@@ -49,10 +49,7 @@ final class RemoteModel: ObservableObject {
     @Published private(set) var customChords: [KPBChord] = []
     @Published private(set) var disabledChordIDs: Set<String> = []
     @Published private(set) var removedChordIDs: Set<String> = []
-    @Published private(set) var lastKey: KPBKey?
-    @Published private(set) var previewHeldKey: KPBKey?
-    @Published private(set) var previewHeldKeys: Set<KPBKey> = []
-    @Published private(set) var previewPulse: KeyPreviewPulse?
+    @Published private(set) var keyPreview = KeyPreviewState()
     @Published private(set) var recording = false
     @Published private(set) var testingAudio = false
     @Published private(set) var settingUpBlackHole = false
@@ -72,10 +69,10 @@ final class RemoteModel: ObservableObject {
         }
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let layoutStore: KeyLayoutStore
     private let bonjourID: String
-    private let server = RemoteServer()
+    private let server: RemoteServer
     private let audio = AudioBridge()
     private let voice = VoiceSessionController(audio: AudioBridge())
     private var secret: Data
@@ -91,6 +88,7 @@ final class RemoteModel: ObservableObject {
     private var confirmsKeyReleases = false
     private var supportsScreenViewport = false
     private var prefersDetailedVideo = false
+    private var pendingScreenTag: Wire.ScreenSessionTag?
     private var backspaceRepeat: BackspaceRepeat?
     private var directionRepeat: DirectionRepeat?
     private var selectionButtons: Set<KPBKey> = []
@@ -106,8 +104,11 @@ final class RemoteModel: ObservableObject {
     private var awaitingKeyRelease = false
     private var inputBlockMessage: String?
 
-    init() {
-        let identity = UserDefaults.standard.string(forKey: "bonjourID") ?? UUID().uuidString
+    init(defaults: UserDefaults = .standard, server: RemoteServer = RemoteServer()) {
+        self.defaults = defaults
+        self.server = server
+        screen = ScreenBroadcast(defaults: defaults)
+        let identity = defaults.string(forKey: "bonjourID") ?? UUID().uuidString
         bonjourID = identity
         let stored = defaults.string(forKey: "pairingCode").flatMap(Self.decodeCode)
         let secret = stored ?? Wire.secret()
@@ -143,11 +144,14 @@ final class RemoteModel: ObservableObject {
             self.connected = connected
             if connected {
                 self.sendConfiguration()
+                self.sendKeyPreviewConfiguration()
                 self.setStatus("已连接，语音键 \(self.voiceKey.title)")
             } else {
                 self.confirmsKeyReleases = false
                 self.supportsScreenViewport = false
                 self.prefersDetailedVideo = false
+                self.pendingScreenTag = nil
+                self.updateKeyPreview { $0.disconnect() }
                 self.clearHeldInput()
                 self.screen.stop("KPB 已断开")
                 self.finishVoice("KPB 已断开")
@@ -158,7 +162,7 @@ final class RemoteModel: ObservableObject {
         voice.onRecordingChange = { [weak self] in self?.recording = $0 }
         voice.onPreviewChange = { [weak self] active in
             guard let self else { return }
-            self.previewHeldKey = active ? self.voiceKey : nil
+            self.updateKeyPreview { $0.reportLegacyVoice(active ? self.voiceKey : nil) }
         }
         voice.onStatus = { [weak self] text, kind in self?.setStatus(text, kind: kind) }
         voice.onCancelTest = { [weak self] in
@@ -177,6 +181,7 @@ final class RemoteModel: ObservableObject {
         willTerminate = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
+            self?.updateKeyPreview { $0.resetPressedKeys() }
             self?.clearHeldInput()
             self?.screen.stop()
             self?.finishVoice("已关闭")
@@ -184,6 +189,7 @@ final class RemoteModel: ObservableObject {
         willSleep = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
+            self?.updateKeyPreview { $0.resetPressedKeys() }
             self?.clearHeldInput()
             self?.screen.stop("Mac 将进入睡眠", notify: .ended)
             self?.finishVoice("Mac 将进入睡眠", stopCapture: true)
@@ -452,6 +458,23 @@ final class RemoteModel: ObservableObject {
         server.send(Wire.deviceAction, Data([Wire.DeviceAction.voiceTapConfiguration.rawValue]) + Data(enabled.utf8))
     }
 
+    func setKeyPreviewVisible(_ visible: Bool) {
+        guard keyPreview.isVisible != visible else { return }
+        updateKeyPreview { $0.setVisible(visible) }
+        sendKeyPreviewConfiguration()
+    }
+
+    private func sendKeyPreviewConfiguration() {
+        let subscription = String(keyPreview.subscription)
+        server.send(Wire.deviceAction, Data([Wire.DeviceAction.keyPreviewConfiguration.rawValue]) + Data(subscription.utf8))
+    }
+
+    private func updateKeyPreview(_ update: (inout KeyPreviewState) -> Void) {
+        var next = keyPreview
+        update(&next)
+        if next != keyPreview { keyPreview = next }
+    }
+
     private func setStatus(_ text: String, kind: Wire.Status = .info) {
         message = text
         server.send(Wire.status, Data([kind.rawValue]) + Data(text.utf8))
@@ -498,7 +521,6 @@ final class RemoteModel: ObservableObject {
         switch type {
         case Wire.keyTap, Wire.voiceStart:
             guard packet.count == 2, let key = KPBKey(rawValue: packet[packet.startIndex + 1]), !key.systemReserved else { return }
-            lastKey = key
             if type == Wire.voiceStart {
                 guard key == voiceKey else { sendConfiguration(); setStatus("语音键已改为 \(voiceKey.title)", kind: .stopCapture); return }
                 pendingVoicePress = nil
@@ -506,13 +528,13 @@ final class RemoteModel: ObservableObject {
                 guard !awaitingKeyRelease else { setStatus("请先松开已按住的键，再开始录音", kind: .stopCapture); return }
                 startVoice()
             } else {
+                updateKeyPreview { $0.reportLegacyTap(key) }
                 let action = action(for: key)
                 if (action == .keyGuide || action == .streamControls), heldChords[key] == nil {
                     performTap(for: key)
                     return
                 }
                 guard inputPermitted(verifyWindow: true), !awaitingKeyRelease else { return }
-                if !previewHeldKeys.contains(key) { previewPulse = KeyPreviewPulse(key: key) }
                 if let chord = heldChords[key] {
                     guard dispatchedChords.insert(key).inserted,
                           !recording || (chord.action == .copy && canBackspace) else { return }
@@ -526,11 +548,15 @@ final class RemoteModel: ObservableObject {
             }
         case Wire.voiceKeyDown, Wire.voiceKeyTap:
             receiveVoicePress(packet, isTap: type == Wire.voiceKeyTap)
+        case Wire.keyPreviewState:
+            updateKeyPreview { $0.receiveSnapshot(packet.dropFirst()) }
         case Wire.heldKeys:
             guard packet.count <= KPBKey.allCases.count else { return }
             let keys = packet.dropFirst().compactMap(KPBKey.init(rawValue:))
             guard keys.count == packet.count - 1, !keys.contains(.power) else { return }
-            updateHeldInput(Set(keys.filter { !$0.systemReserved }))
+            let held = Set(keys.filter { !$0.systemReserved })
+            updateKeyPreview { $0.reportLegacyHeld(held) }
+            updateHeldInput(held)
         case Wire.keyRelease:
             if packet.count == 1 {
                 confirmsKeyReleases = true
@@ -553,13 +579,20 @@ final class RemoteModel: ObservableObject {
                 cancelVoiceReturn()
                 finishVoice("本次录音已结束")
             }
+        case Wire.screenSession:
+            if packet.count == 6, let tag = Wire.ScreenSessionTag(packet),
+               tag.type == Wire.screenOffer || tag.type == Wire.screenStop {
+                pendingScreenTag = tag
+            }
         case Wire.screenOffer:
+            let sessionID = consumeScreenTag(for: Wire.screenOffer)
             if let offer = String(bytes: packet.dropFirst(), encoding: .utf8) {
-                screen.acceptOffer(offer, usesViewport: supportsScreenViewport, detailed: prefersDetailedVideo)
+                screen.acceptOffer(offer, sessionID: sessionID, usesViewport: supportsScreenViewport, detailed: prefersDetailedVideo)
             }
         case Wire.screenStop:
-            if packet.count == 1 {
-                screen.stop("KPB 已停止观看")
+            let sessionID = consumeScreenTag(for: Wire.screenStop)
+            if packet.count == 1, screen.stopFromRemote(sessionID: sessionID) {
+                updateKeyPreview { $0.reportLegacyHeld([]) }
                 clearHeldInput()
                 finishVoice("KPB 已停止观看，录音已结束", stopCapture: true)
             }
@@ -578,13 +611,19 @@ final class RemoteModel: ObservableObject {
         }
     }
 
+    private func consumeScreenTag(for type: UInt8) -> UInt32? {
+        defer { pendingScreenTag = nil }
+        guard let tag = pendingScreenTag, tag.type == type else { return nil }
+        return tag.id
+    }
+
     private func receiveVoicePress(_ packet: Data, isTap: Bool) {
         guard packet.count == 2, packet.last == voiceKey.rawValue, voiceTapToSend else { return }
+        if isTap { updateKeyPreview { $0.reportLegacyTap(voiceKey) } }
         let press = pendingVoicePress
         pendingVoicePress = nil
         guard inputPermitted(verifyWindow: true), !awaitingKeyRelease else { return }
         let key = voiceKey
-        lastKey = key
         let now = ProcessInfo.processInfo.systemUptime
         if !isTap {
             if let focus = DesktopInput.captureReturnFocus() { pendingVoicePress = (focus, now + 1) }
@@ -595,7 +634,6 @@ final class RemoteModel: ObservableObject {
                          keys: key.title)
             return
         }
-        previewPulse = KeyPreviewPulse(key: key)
         voice.submitAfterTranscription { [weak self] in
             guard let self, self.connected, self.voiceTapToSend, self.voiceKey == key,
                   self.inputPermitted(verifyWindow: true), !self.awaitingKeyRelease else { return }
@@ -729,16 +767,22 @@ final class RemoteModel: ObservableObject {
 
     private func dispatchShortcut(_ shortcut: KeyboardShortcut, for key: KPBKey, keys: String) {
         let action: RemoteAction? = shortcut == .returnKey ? .returnKey : nil
-        guard shortcut.isReturn, confirmsKeyReleases else {
+        guard shortcut.isReturn else {
             reportAction(shortcut.perform(), action: action, keys: keys)
             return
         }
-        guard reportedHeldKeys.contains(key), pendingReturns[key] == nil else { return }
+        if confirmsKeyReleases {
+            guard reportedHeldKeys.contains(key), pendingReturns[key] == nil else { return }
+        }
         guard let focus = DesktopInput.captureReturnFocus() else {
-            reportAction(AXIsProcessTrusted() ? "回车已取消" : "请授权 Mac 辅助功能", keys: keys)
+            reportAction(AXIsProcessTrusted() ? "无法确认窗口或输入焦点，请重新按 \(keys)" : "请授权 Mac 辅助功能", keys: keys)
             return
         }
-        pendingReturns[key] = PendingReturn(shortcut: shortcut, focus: focus, keys: keys)
+        if confirmsKeyReleases {
+            pendingReturns[key] = PendingReturn(shortcut: shortcut, focus: focus, keys: keys)
+        } else {
+            reportAction(shortcut.perform(), action: action, keys: keys)
+        }
     }
 
     private func confirmRelease(of key: KPBKey) {
@@ -787,7 +831,6 @@ final class RemoteModel: ObservableObject {
         }
 
         lastHeldReport = ProcessInfo.processInfo.systemUptime
-        if keys != previewHeldKeys { previewHeldKeys = keys }
         let previousSelectionDirections = selectionDirections
         let selectingKeys = updateSelectionInput(keys, newlyPressed: newlyPressed)
         let consumed = selectingKeys.union(heldChords.keys)
@@ -841,6 +884,7 @@ final class RemoteModel: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastHeldReport >= 0.75 {
             // A delayed repeat must not restart movement until the key is pressed again.
+            updateKeyPreview { $0.reportLegacyHeld([]) }
             stopHeldInput()
             return
         }
@@ -940,7 +984,6 @@ final class RemoteModel: ObservableObject {
         dispatchedChords.removeAll()
         pendingReturns.removeAll()
         pendingMissionControl = false
-        if !previewHeldKeys.isEmpty { previewHeldKeys.removeAll() }
         refreshHeldFeedback()
     }
 
@@ -955,7 +998,7 @@ final class RemoteModel: ObservableObject {
     private func startVoice() {
         guard let device = selectedDevice else { setStatus("请先在 Mac 选择虚拟麦克风", kind: .stopCapture); return }
         guard voice.start(device: device, tool: voiceTool, accessibilityTrusted: AXIsProcessTrusted(),
-                          settingUpBlackHole: settingUpBlackHole, waitForManualTranscription: voiceTapToSend) else { return }
+                          settingUpBlackHole: settingUpBlackHole, shortTapToSend: voiceTapToSend) else { return }
         mouseHeldKeys.removeAll()
         directionRepeat = nil
         endSelectionDrag()

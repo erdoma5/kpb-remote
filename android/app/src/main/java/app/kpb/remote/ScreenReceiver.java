@@ -37,6 +37,7 @@ final class ScreenReceiver implements PeerConnection.Observer, RendererCommon.Re
     private final ScreenViewport viewport;
     private final ScreenTextureRenderer renderer;
     private final BridgeClient bridge;
+    private final int sessionId;
     private final Listener listener;
     private final boolean allowDetail;
     private EglBase egl;
@@ -55,6 +56,7 @@ final class ScreenReceiver implements PeerConnection.Observer, RendererCommon.Re
         this.viewport = viewport;
         renderer = viewport.video();
         this.bridge = bridge;
+        sessionId = bridge.newScreenSession();
         this.listener = listener;
         this.allowDetail = allowDetail;
     }
@@ -102,8 +104,12 @@ final class ScreenReceiver implements PeerConnection.Observer, RendererCommon.Re
         }
     }
 
+    boolean acceptsSignal(int incomingSession) {
+        return !closed && offerSent && BridgeClient.matchesScreenSession(sessionId, incomingSession);
+    }
+
     void acceptAnswer(String sdp) {
-        if (closed || peer == null || !offerSent) return;
+        if (peer == null) return;
         peer.setRemoteDescription(new DescriptionCallback(), new SessionDescription(SessionDescription.Type.ANSWER, sdp));
     }
 
@@ -112,13 +118,10 @@ final class ScreenReceiver implements PeerConnection.Observer, RendererCommon.Re
         SessionDescription offer = peer.getLocalDescription();
         if (offer == null) { failed("没有可用的视频连接描述"); return; }
         byte[] sdp = offer.description.getBytes(StandardCharsets.UTF_8);
-        byte[] packet = new byte[sdp.length + 1];
-        packet[0] = BridgeClient.SCREEN_OFFER;
-        System.arraycopy(sdp, 0, packet, 1, sdp.length);
         offerSent = true;
         askedForDetail = allowDetail && supportsDetailedVideo();
         if (!bridge.send(BridgeClient.VIDEO_DETAIL, (byte) (askedForDetail ? 1 : 0)) ||
-                !bridge.send(packet)) failed("无法向 Mac 请求视频");
+                !bridge.sendScreenRequest(sessionId, BridgeClient.SCREEN_OFFER, sdp)) failed("无法向 Mac 请求视频");
     }
 
     private static boolean supportsDetailedVideo() {
@@ -139,7 +142,7 @@ final class ScreenReceiver implements PeerConnection.Observer, RendererCommon.Re
         if (closed) return;
         closed = true;
         ui.removeCallbacksAndMessages(null);
-        if (notify && offerSent) bridge.send(BridgeClient.SCREEN_STOP);
+        if (notify && offerSent) bridge.sendScreenRequest(sessionId, BridgeClient.SCREEN_STOP, new byte[0]);
         if (track != null) track.removeSink(renderer);
         if (peer != null) peer.dispose();
         if (rendererReady) renderer.release();

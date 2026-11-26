@@ -38,7 +38,8 @@ struct KeyModelView: NSViewRepresentable {
     let angle: KeyModelAngle
     let cameraRequest: UUID
     let held: [KPBKey]
-    let pulse: KeyPreviewPulse?
+    let pulses: [KPBKey: UUID]
+    let keysReset: UUID
     let onLoad: (String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -75,14 +76,15 @@ struct KeyModelView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: KeyModelView
-        let directory = Bundle.main.resourceURL?.appendingPathComponent("KeyModel", isDirectory: true)
+        let directory: URL?
         var loadTask: Task<Void, Never>?
         private var ready = false
         private var lastFinish: KeyModelFinish?
         private var lastSelection: KPBKey?
         private var lastCamera: UUID?
         private var lastHeld: [KPBKey]?
-        private var lastPulse: UUID?
+        private var lastPulses: [KPBKey: UUID] = [:]
+        private var lastKeysReset: UUID?
         private var lastAccent: String?
 
         private var accentHex: String {
@@ -93,7 +95,10 @@ struct KeyModelView: NSViewRepresentable {
                           Int((color.blueComponent * 255).rounded()))
         }
 
-        init(parent: KeyModelView) { self.parent = parent }
+        init(parent: KeyModelView, directory: URL? = Bundle.main.resourceURL?.appendingPathComponent("KeyModel", isDirectory: true)) {
+            self.parent = parent
+            self.directory = directory
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let directory else { return }
@@ -175,15 +180,21 @@ struct KeyModelView: NSViewRepresentable {
                 lastCamera = parent.cameraRequest
                 script.append("window.kpbViewer.setView('\(parent.angle.rawValue)')")
             }
+            if lastKeysReset != parent.keysReset {
+                lastKeysReset = parent.keysReset
+                lastHeld = nil
+                lastPulses.removeAll()
+                script.append("window.kpbViewer.resetKeys()")
+            }
             if lastHeld != parent.held {
                 lastHeld = parent.held
                 let ids = parent.held.map { String($0.rawValue) }.joined(separator: ",")
                 script.append("window.kpbViewer.setHeld([\(ids)])")
             }
-            if let pulse = parent.pulse, lastPulse != pulse.id {
-                lastPulse = pulse.id
-                script.append("window.kpbViewer.pulse(\(pulse.key.rawValue))")
+            for (key, pulse) in parent.pulses where lastPulses[key] != pulse {
+                script.append("window.kpbViewer.pulse(\(key.rawValue))")
             }
+            lastPulses = parent.pulses
             if !script.isEmpty { webView.evaluateJavaScript(script.joined(separator: ";")) }
         }
     }

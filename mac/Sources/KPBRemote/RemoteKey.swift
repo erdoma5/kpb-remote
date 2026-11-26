@@ -39,11 +39,6 @@ enum KPBKey: UInt8, CaseIterable, Identifiable, Codable {
     }
 }
 
-struct KeyPreviewPulse {
-    let key: KPBKey
-    let id = UUID()
-}
-
 struct KeyRepeatTarget: Equatable {
     let key: KPBKey
     let modifier: KPBKey?

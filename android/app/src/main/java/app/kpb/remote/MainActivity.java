@@ -45,6 +45,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     private static final int SELECT_KEY = 14;
     private static final int AUDIO_PERMISSION = 51;
     private final RemoteInputController input = new RemoteInputController();
+    private final KeyPreviewInput keyPreview = new KeyPreviewInput();
     private final Handler inputHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshHeldKeys = this::sendHeldKeys;
     private final Runnable confirmVoiceHold = () -> {
@@ -340,16 +341,18 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     @Override
-    public void screenAnswer(BridgeClient source, String sdp) {
+    public void screenAnswer(BridgeClient source, int sessionId, String sdp) {
         runOnUiThread(() -> {
-            if (source == bridge && screenReceiver != null) screenReceiver.acceptAnswer(sdp);
+            if (source == bridge && screenReceiver != null && screenReceiver.acceptsSignal(sessionId)) {
+                screenReceiver.acceptAnswer(sdp);
+            }
         });
     }
 
     @Override
-    public void screenStatus(BridgeClient source, BridgeClient.ScreenStatus status, String message) {
+    public void screenStatus(BridgeClient source, int sessionId, BridgeClient.ScreenStatus status, String message) {
         runOnUiThread(() -> {
-            if (source != bridge || screenReceiver == null) return;
+            if (source != bridge || screenReceiver == null || !screenReceiver.acceptsSignal(sessionId)) return;
             if (status != BridgeClient.ScreenStatus.INFO) {
                 handleScreenEnd(status, false, message);
             } else if (streamLoading != null) {
@@ -359,9 +362,10 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     @Override
-    public void screenViewport(BridgeClient source, byte[] message) {
+    public void screenViewport(BridgeClient source, int sessionId, byte[] message) {
         runOnUiThread(() -> {
-            if (source == bridge && streamViewport != null) {
+            if (source == bridge && screenReceiver != null && streamViewport != null &&
+                    screenReceiver.acceptsSignal(sessionId)) {
                 boolean ready = streamViewport.sourceReady();
                 streamViewport.receiveViewport(message);
                 if (ready && !streamViewport.sourceReady()) stopCapture();
@@ -380,6 +384,12 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
             }
             if (action == BridgeClient.VOICE_TAP_CONFIGURATION) {
                 input.setVoiceTapEnabled(details.equals("1"));
+                return;
+            }
+            if (action == BridgeClient.KEY_PREVIEW_CONFIGURATION) {
+                try {
+                    if (keyPreview.setSubscription(Integer.parseInt(details))) sendKeyPreview();
+                } catch (NumberFormatException ignored) { }
                 return;
             }
             if (!hasWindowFocus() || isFinishing() || devicePanel != null) return;
@@ -614,13 +624,20 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
             return super.dispatchKeyEvent(event);
         }
         int key = mappedKey(event);
+        String token = "key:" + event.getDeviceId() + "/" + code + "/" + event.getScanCode();
+        if (hasWindowFocus()) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (keyPreview.release(token)) sendKeyPreview();
+            } else if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                if (keyPreview.press(token, key)) sendKeyPreview();
+            }
+        }
         int menuKey = code == KeyEvent.KEYCODE_DPAD_CENTER ? PadNavigation.A : key;
         GamepadDialog panel = activePanel();
         if (panel != null && hasWindowFocus() && panel.navigateKey(event, menuKey)) return true;
         if (videoPane == null && hasWindowFocus()
                 && !(getCurrentFocus() instanceof EditText && (menuKey == 3 || menuKey == 4))
                 && homeNavigation.key(event, menuKey)) return true;
-        String token = "key:" + event.getDeviceId() + "/" + code + "/" + event.getScanCode();
         if (event.getAction() == KeyEvent.ACTION_UP) {
             if (token.equals(startMenuPress)) {
                 startMenuPress = null;
@@ -664,12 +681,13 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         String source = "axis:" + event.getDeviceId() + "/";
         float horizontal = PadNavigation.stick(event, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_X);
         float vertical = PadNavigation.stick(event, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_Y);
-        axis(source, 1, -vertical, canControl);
-        axis(source, 2, vertical, canControl);
-        axis(source, 3, -horizontal, canControl);
-        axis(source, 4, horizontal, canControl);
-        axis(source, 11, Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)), canControl);
-        axis(source, 12, Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)), canControl);
+        boolean previewChanged = axis(source, 1, -vertical, canControl);
+        previewChanged |= axis(source, 2, vertical, canControl);
+        previewChanged |= axis(source, 3, -horizontal, canControl);
+        previewChanged |= axis(source, 4, horizontal, canControl);
+        previewChanged |= axis(source, 11, Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)), canControl);
+        previewChanged |= axis(source, 12, Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)), canControl);
+        if (previewChanged) sendKeyPreview();
     }
 
     private boolean canControlPlayback() {
@@ -682,11 +700,18 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
                 && activePanel() == null && (screenReceiver == null || canControlPlayback());
     }
 
-    private void axis(String source, int key, float value, boolean canControl) {
+    private boolean axis(String source, int key, float value, boolean canControl) {
         String token = source + key;
+        boolean previewChanged = hasWindowFocus() && keyPreview.axis(token, key, value);
         RemoteInputController.AxisAction action = input.axis(token, key, value, canControl);
         if (action == RemoteInputController.AxisAction.PRESS) press(token, key);
         else if (action == RemoteInputController.AxisAction.RELEASE) release(token, false);
+        return previewChanged;
+    }
+
+    private void sendKeyPreview() {
+        byte[] packet = keyPreview.packet();
+        if (packet != null && bridge != null) bridge.send(packet);
     }
 
     private void press(String token, int key) {
@@ -819,6 +844,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         else stopCapture();
         BridgeClient old = bridge;
         bridge = null;
+        keyPreview.setSubscription(0);
         input.setVoiceTapEnabled(false);
         if (!keepFrame && devicePanel != null) devicePanel.dismiss();
         waitingForMac = false;
@@ -842,6 +868,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     @Override
     protected void onPause() {
         resumed = false;
+        if (keyPreview.clear()) sendKeyPreview();
         stopCapture();
         closeScreen(true, null);
         super.onPause();
@@ -868,6 +895,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         if (!hasFocus && streamViewport != null) streamViewport.cancelTap();
         if (!hasFocus) {
             homeNavigation.clearPresses();
+            if (keyPreview.clear()) sendKeyPreview();
             stopCapture();
         } else {
             ensureHomeFocus();

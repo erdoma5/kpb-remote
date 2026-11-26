@@ -3,6 +3,16 @@ import XCTest
 @testable import KPBRemote
 
 final class RemoteProtocolTests: XCTestCase {
+    func testScreenSessionTagKeepsCommandAndBigEndianIdentifier() {
+        let tag = Wire.ScreenSessionTag(id: 0x8102_0304, type: Wire.screenOffer)
+        let packet = Data([Wire.screenSession, 0x81, 2, 3, 4, Wire.screenOffer])
+        XCTAssertEqual(Data([Wire.screenSession]) + tag.payload, packet)
+        XCTAssertEqual(Wire.ScreenSessionTag(packet), tag)
+        XCTAssertEqual(Wire.ScreenSessionTag(packet + Data([0x41])), tag)
+        XCTAssertNil(Wire.ScreenSessionTag(packet.dropLast()))
+        XCTAssertNil(Wire.ScreenSessionTag(Data([Wire.screenSession, 0, 0, 0, 0, Wire.screenOffer])))
+    }
+
     func testScreenStatusKeepsLegacyCodesAndAddsDetailedFailure() {
         XCTAssertEqual(Wire.ScreenStatus.info.rawValue, 0)
         XCTAssertEqual(Wire.ScreenStatus.ended.rawValue, 1)

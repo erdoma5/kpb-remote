@@ -2,12 +2,14 @@
 
 用 KONKR Pocket BLOCK 的麦克风和实体按键控制 Mac。默认按住 **R1** 说话，松开后将音频尾部送完，再释放 Mac 的 Fn。微信输入法负责在当前输入框里出字，用户确认后自行提交。
 
+可按[构建说明](#构建)从源码生成 Mac App 和 KPB 安装包，再按下方步骤配对。开发构建可以直接使用 `dist/KPB Remote.app` 和 `dist/KPB-Remote-arm64-debug.apk`。
+
 ## 首次使用
 
-1. 打开 `dist/KPB Remote.app`。点击「授权辅助功能」，在 **系统设置 → 隐私与安全性 → 辅助功能** 中允许 KPB Remote。macOS 若询问局域网权限，也选择允许。
+1. 打开 Mac 的 `.dmg`，把 KPB Remote 拖到「应用程序」，再从「应用程序」打开。点击「授权辅助功能」，在 **系统设置 → 隐私与安全性 → 辅助功能** 中允许 KPB Remote。macOS 若询问局域网权限，也选择允许。
 2. Mac App 优先使用已启用的 `BlackHole 2ch`。缺少设备时，点「设置 BlackHole 2ch」并完成 macOS 的管理员确认。App 会按需下载并验校官方安装包，安装后只重新加载系统音频服务。这一步可能暂时中断通话和录音。手边没有 KPB 时，可以在 macOS 的 **声音 → 输入** 里查看 `BlackHole 2ch` 的输入电平，再在 KPB Remote 点「发送测试音」，确认电平跳动。
 3. 在 KPB Remote 的「语音工具」选择「微信输入法」。连接 KPB 后，按住语音键会按需临时切换输入法和 macOS 默认麦克风，结束后恢复；已经使用微信输入法和所选回环设备时不会重复切换，也不等待路由准备。如果微信输入法此前指定过固定麦克风，请将它改为「自动检测」。触发方式使用**长按 Fn**，在 Codex 中使用语音输入文字的模式。
-4. 安装 `dist/KPB-Remote-debug.apk` 到 KPB，和 Mac 连到同一 Wi‑Fi。Mac 点「配对掌机」，KPB 点「配对附近的 Mac」，照着 Mac 上的提示依次按下 A、B、X、Y。输入正确后自动完成配对，无需再次确认。成功后 KPB 自动连接并记住所选 Mac。需要语音时授权麦克风。
+4. 在 KONKR Pocket BLOCK 上打开 `KPB-Remote-1.0.0-KPB-arm64.apk`。如果系统提示，允许当前文件管理器或浏览器「安装未知应用」，再点「安装」。若已安装调试版，请先卸载调试版，安装后重新配对。将两台设备连到同一 Wi‑Fi。Mac 点「配对掌机」，KPB 点「配对附近的 Mac」，照着 Mac 上的提示依次按下实体 A、B、X、Y。输入正确后自动配对并记住所选 Mac。需要语音时授权麦克风。
 5. 在 Mac 点进要使用的输入框，例如 Codex、Kimi Code 或 DeepSeek Harness 的草稿框。保持 **KPB Remote** 在掌机前台，按住 R1 说话，松开后确认文字进入草稿。
 
 掌机固定正向横屏。连接页、设备选择和会话菜单可用方向键或左摇杆选择、A 确认、B 返回。配对时直接用实体 A／B／X／Y 输入，错误后自动重试，页面只保留取消入口，不显示虚拟按键或确认按钮。
@@ -38,9 +40,10 @@
 - Mac 的「按键映射」默认显示原子白 3D 模型。通过模型上方的配色菜单选原子白、元祖灰或方块紫，Mac 会记住选择。拖动旋转、滚动缩放，也可用「正面」「背面」「左侧」「右侧」「顶部」「底部」定位。点击模型上的键会高亮，并在右侧显示对应动作。「列表」以原生 macOS 列表展示同一套逻辑键位，便于快速查找和辅助功能操作。
 - 播放时，右上角会短暂显示动作名和对应键位，例如「回车 · SELECT + A」。移动指针、拖选和连续删除在操作期间持续显示。
 - 「演示 R1」会转到背面，播放 R1 的按下和松开，便于在 KPB 离线时检查动效。
+- KPB 已连接时，在「3D 模型」页按掌机实体键可预览键帽下压和回弹。L2／R2 切屏时也会显示。切换到列表或其他设置页时结束预览。
 - 在「单键动作」可直接选回车、Tab、Esc、退格、复制、粘贴、撤销或重做。要设置其他快捷键，选「自定义快捷键…」。单键和组合键编辑器均可点「录入快捷键」，按下并松开要发送的 Mac 键或组合，再点保存。也可展开「手动选择」设置按键和修饰键。
 - 单键动作菜单第一项是「未分配」。组合键列表提供逐项开关，以及底部 `＋` 添加、`−` 移除和「编辑…」。关闭开关只暂停使用，移除才会从列表隐藏。KPB 侧以 Select／Start 为修饰键，动作键支持 A／B／X／Y／方向键、Start 和 L1／R1／L2／R2，Mac 侧支持 Command／Shift／Option／Control 与常用键码，例如 `Select + B → ⌘A`。配置保存在 Mac，移除后的组合可重新添加。恢复推荐键位会清除自定义组合并重新显示、启用全部默认组合。
-- 要更换语音键，点选目标键，再选择「按住说话」。「短按语音键发送」默认开启，随当前语音键生效，可在 Mac 的「语音输入」关闭。回车发给短按时的当前输入框，送音和转写收尾期间的短按会等收尾结束再发送。新版键位立即同步给已连接的 KPB。将语音键改绑后，R1 也可设为鼠标右键。复制和粘贴可按需分配给其他键。鼠标和键盘操作需要 Mac 辅助功能权限。
+- 要更换语音键，点选目标键，再选择「按住说话」。「短按语音键发送」默认开启，随当前语音键生效，可在 Mac 的「语音输入」关闭。回车发给短按时可确认的输入框。收尾期间短按会等待输入框写入转写并恢复音频路由。如果界面提示暂未确认转写，看到草稿后再短按一次。新版键位立即同步给已连接的 KPB。将语音键改绑后，R1 也可设为鼠标右键。复制和粘贴可按需分配给其他键。鼠标和键盘操作需要 Mac 辅助功能权限。
 - 等号作为语音键时，在映射页点「查看等号键设置」，可通过当前 Wi-Fi 打开掌机设置。然后在「掌机设置 → 手柄 → 自定义按键」选择等号，按键方式选「短按」，功能选「输入键盘指定按键 → KEYCODE_EQUALS」，白名单勾选 KPB Remote，最后点「保存」。掌机系统的按键配置可能不会立即生效，保存后重启掌机一次，确保自定义键码被正确加载。再回到 KPB Remote，按住等号约 2 秒验证绿色麦克风，松开结束。如果触发 Home 或无反应，检查是否误选「回到主屏幕」或「长按」。
 
 ## 远程桌面
@@ -67,7 +70,7 @@ Mac 界面不维护独立品牌主题色，优先融入 macOS。导航、分段�
 | 3D 模型选中态 | 从 `NSColor.controlAccentColor` 读取当前系统强调色 |
 | 桌面图标 | 元祖灰背景使用 `#C7C3BA → #8B837D` 暖灰渐变，搭配深墨屏幕与静态默认 macOS 蓝 `#0A84FF` |
 
-Android 使用对应的中性深灰和蓝色焦点，不保留之前的青色、黄色或复古红界面色板。菜单栏图标遵循 macOS 单色模板规范：掌机轮廓表示等待连接，附加圆点表示已连接，麦克风表示录音中。系统颜色入口为 `mac/Sources/KPBRemote/RemoteTheme.swift`，Mac 图标由 `scripts/render-mac-icon.swift` 生成，Android 同步使用自适应图标和单色图标。
+Android 使用对应的中性深灰和蓝色焦点，不保留之前的青色、黄色或复古红界面色板。菜单栏图标遵循 macOS 单色模板规范：掌机轮廓表示等待连接，附加圆点表示已连接，麦克风表示录音中。系统颜色入口为 `mac/Sources/KPBRemote/RemoteTheme.swift`。Mac 应用图标与 Android 自适应图标共用 `scripts/render-mac-icon.swift` 的绘制数据。修改图案后，可用 `swift scripts/render-mac-icon.swift --android android/app/src/main/res/drawable-xxxhdpi` 更新 Android 图标。
 
 ## 自动化测试
 
@@ -78,6 +81,8 @@ Android 使用对应的中性深灰和蓝色焦点，不保留之前的青色、
 
 Mac 使用 XCTest，覆盖键位迁移、指针加速、协议编码和完整语音会话状态。Android 使用 JUnit 4，覆盖实体键与轴输入状态、R1 按下立即采集与松开、重连策略、视频降级、配对码和视野变换。测试不依赖 Mac 权限、KPB 或局域网；串流硬解、真实键码和音频路由仍按下方流程在设备上验收。
 
+在 Mac 上运行 `./scripts/smoke-key-preview.sh` 可通过加密回环连接检查 L2／R2 的输入、3D 动画和复位。脚本使用 JDK 17 和 Mac WebKit，以模拟事件覆盖切屏、离开 3D 页、重新订阅和断线。
+
 ## 构建
 
 Mac 端需要 macOS 14 与 Xcode 或 Swift 命令行工具。Android 需要 JDK 17、Gradle 8.6、Android SDK Platform 34 和 Build Tools 34.0.0。Android Studio 也可以直接打开 `android/`。
@@ -85,7 +90,10 @@ Mac 端需要 macOS 14 与 Xcode 或 Swift 命令行工具。Android 需要 JDK 
 ```sh
 ./scripts/build-mac.sh
 ./scripts/build-android.sh
+./scripts/build-android.sh --kpb
 ```
+
+`--kpb` 输出 `dist/KPB-Remote-arm64-debug.apk`，只打包 KPB 所需的 arm64 WebRTC 库。默认构建输出 `dist/KPB-Remote-debug.apk`，包含所有原有架构。
 
 Android 脚本默认查找 `~/Library/Android/sdk`，也支持 `ANDROID_HOME`。Mac 脚本默认使用钥匙串中的第一个有效签名身份，以便同一 Bundle ID 在重新构建后继续复用辅助功能和屏幕录制授权；正式发布时启用 Hardened Runtime。可通过 `KPB_SIGN_IDENTITY` 指定固定的签名身份；不要每次改用临时签名。首次从旧临时签名迁移时需要重新授权一次，之后无需删除权限条目。
 
@@ -96,20 +104,24 @@ Android 脚本默认查找 `~/Library/Android/sdk`，也支持 `ANDROID_HOME`。
   --python-exit-code 1 --python scripts/export-kpb-model.py
 ```
 
-正式发布使用 Apple 的 **Developer ID Application** 签名，并通过 `notarytool` 公证。先用 `xcrun notarytool store-credentials` 创建钥匙串配置，再运行：
+Mac 正式发布使用 Apple 的 **Developer ID Application** 签名，并通过 `notarytool` 公证。先用 `xcrun notarytool store-credentials` 创建钥匙串配置，再运行以下命令：
 
 ```sh
 KPB_SIGN_IDENTITY='Developer ID Application: 你的团队名称' \
 KPB_NOTARY_PROFILE='你的钥匙串配置名' \
-./scripts/release-mac.sh
+./scripts/release-mac.sh --dmg
 ```
 
-脚本在给 App 附加公证票据并通过验证后，生成分发包 `dist/KPBRemote-notarized.zip`。
+公证票据附加到磁盘映像并通过验证后，脚本输出 `dist/KPB-Remote-<版本>-macOS.dmg`，其中的 App 支持 Apple Silicon 和 Intel Mac。省略 `--dmg` 可生成公证过的 `dist/KPBRemote-notarized.zip`。用 `--local-dmg` 可生成文件名带 `-unnotarized` 的本地测试镜像。
+
+KPB 正式 APK 用 `./scripts/release-android.sh` 生成，输出 `dist/KPB-Remote-<版本>-KPB-arm64.apk`。脚本默认读取 `~/.android/kpb-remote-release.p12` 中别名为 `kpb-remote` 的签名密钥，以及 macOS 登录钥匙串里的 `KPB Remote Android release signing` 密码条目。也可以通过 `KPB_ANDROID_KEYSTORE`、`KPB_ANDROID_KEY_ALIAS` 和 `KPB_ANDROID_KEYSTORE_PASSWORD` 注入签名配置。后续版本继续用同一个签名密钥，并递增 `versionCode`。请单独备份签名密钥和密码。
 
 Mac 只使用辅助功能、屏幕录制和本地网络权限，均在对应功能入口说明用途。Android 只声明网络、网络状态和 KPB 麦克风权限，麦克风仅在开始语音输入时请求；不需要摄像头、通讯录、位置或存储权限。
 
+本地安装 Mac 版时，脚本先构建和验证签名，再替换 `/Applications/KPB Remote.app` 并启动，最后打印版本、构建号和可执行文件的 SHA-256。可用 `KPB_MAC_INSTALL_PATH` 指定其他绝对安装路径，或用 `--no-open` 只安装。
+
 ```sh
-open 'dist/KPB Remote.app'
+./scripts/install-mac.sh
 adb install -r dist/KPB-Remote-debug.apk
 ```
 
@@ -123,3 +135,7 @@ adb install -r dist/KPB-Remote-debug.apk
 - **弹出微信输入法的 AI 录音笔**：微信输入法的「按住说话」和「开始录音」各有独立快捷键。如果「开始录音」是 `Fn + A`，KPB 送音和收尾期间按到 Mac 键盘的 A 就可能启动录音笔。可在「微信输入法设置 → 快捷键 → AI 录音笔」取消勾选「开始录音」，同时保留语音输入的「按住说话」。
 
 KPB 与 Mac 之间通过带配对认证的局域网加密连接传送按键和内存中的 PCM 音频。微信输入法的语音识别和数据处理由输入法自身提供。
+
+## 许可证
+
+KPB Remote 的原创代码和资源采用 [MIT License](LICENSE)。项目内置的 three.js 保留其 [MIT 许可证和版权声明](mac/Resources/KeyModel/Three-LICENSE.txt)，其他第三方依赖遵循各自的许可证。KPB Remote 是独立项目，KONKR Pocket BLOCK 和微信输入法各自遵循其厂商的条款。

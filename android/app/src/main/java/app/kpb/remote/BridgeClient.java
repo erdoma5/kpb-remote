@@ -45,8 +45,9 @@ final class BridgeClient {
     private static final byte SCREEN_STATUS = 20;
     private static final byte DEVICE_ACTION = 21;
     private static final byte SCREEN_VIEWPORT = 22;
-    private static final byte PONG = 23;
     private static final byte ACTION_FEEDBACK = 26;
+    static final byte KEY_PREVIEW_STATE = 27;
+    static final byte SCREEN_SESSION = 28;
     static final int ACTION_PULSE = 0;
     static final int ACTION_HELD = 1;
     static final int ACTION_ENDED = 2;
@@ -64,7 +65,9 @@ final class BridgeClient {
     static final int START_MENU_CONFIGURATION = 3;
     static final int EQUAL_KEY_SETUP = 4;
     static final int VOICE_TAP_CONFIGURATION = 5;
+    static final int KEY_PREVIEW_CONFIGURATION = 6;
     private static final int MAX_FRAME = 64 * 1024;
+    private static final int READ_TIMEOUT_MILLIS = 11_000;
     private static final byte[] MAGIC = "KPB1".getBytes(StandardCharsets.US_ASCII);
 
     enum ScreenStatus {
@@ -91,22 +94,32 @@ final class BridgeClient {
         void configured(BridgeClient source, int voiceKey);
         void status(BridgeClient source, int kind, String message);
         void actionFeedback(BridgeClient source, int phase, String title, String keys);
-        void screenAnswer(BridgeClient source, String sdp);
-        void screenStatus(BridgeClient source, ScreenStatus status, String message);
+        void screenAnswer(BridgeClient source, int sessionId, String sdp);
+        void screenStatus(BridgeClient source, int sessionId, ScreenStatus status, String message);
         void deviceAction(BridgeClient source, int action, String details);
-        void screenViewport(BridgeClient source, byte[] message);
+        void screenViewport(BridgeClient source, int sessionId, byte[] message);
         void closed(BridgeClient source, String message);
     }
 
     private final Socket socket = new Socket();
     private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(96);
     private final Listener listener;
+    private final int port;
+    private final int readTimeoutMillis;
     private volatile Thread writer;
     private volatile boolean ready;
     private String address;
+    private int nextScreenSession;
+    private boolean taggedScreenReplies;
 
     BridgeClient(Listener listener) {
+        this(listener, PORT, READ_TIMEOUT_MILLIS);
+    }
+
+    BridgeClient(Listener listener, int port, int readTimeoutMillis) {
         this.listener = listener;
+        this.port = port;
+        this.readTimeoutMillis = readTimeoutMillis;
     }
 
     void connect(String address, byte[] secret) {
@@ -125,6 +138,19 @@ final class BridgeClient {
         if (queue.offer(message)) return true;
         close();
         return false;
+    }
+
+    int newScreenSession() {
+        if (++nextScreenSession == 0) ++nextScreenSession;
+        return nextScreenSession;
+    }
+
+    // Keep the original request for older Macs. New Macs use the preceding
+    // tag to scope the response and ignore a stop for a previous attempt.
+    boolean sendScreenRequest(int sessionId, byte type, byte[] payload) {
+        byte[] request = ByteBuffer.allocate(1 + payload.length).put(type).put(payload).array();
+        return send(ByteBuffer.allocate(6).put(SCREEN_SESSION).putInt(sessionId).put(type).array()) &&
+                send(request);
     }
 
     boolean sendTouchClick(int token, float x, float y) {
@@ -149,7 +175,7 @@ final class BridgeClient {
     private void run(String address, byte[] secret) {
         String closedMessage = "连接已断开";
         try {
-            socket.connect(new InetSocketAddress(address, PORT), 4500);
+            socket.connect(new InetSocketAddress(address, port), 4500);
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
             socket.setSoTimeout(6000);
@@ -160,24 +186,25 @@ final class BridgeClient {
             input.readFully(magic);
             if (!Arrays.equals(magic, MAGIC)) throw new IOException("Mac 端协议版本不匹配");
             input.readFully(challenge);
-            SecretKeySpec outgoing = key(secret, challenge, "c2s");
-            SecretKeySpec incoming = key(secret, challenge, "s2c");
-            write(output, outgoing, 0, new byte[]{1});
-            byte[] configuration = read(input, incoming, 0);
+            FrameCipher outgoing = new FrameCipher(Cipher.ENCRYPT_MODE, key(secret, challenge, "c2s"));
+            FrameCipher incoming = new FrameCipher(Cipher.DECRYPT_MODE, key(secret, challenge, "s2c"));
+            outgoing.write(output, 0, new byte[]{1});
+            byte[] configuration = incoming.read(input, 0);
             if (configuration.length != 2 || configuration[0] != CONFIGURATION) {
                 throw new IOException("Mac 未确认配对");
             }
-            socket.setSoTimeout(0);
+            socket.setSoTimeout(readTimeoutMillis);
             // Announce confirmed releases before any input can enter the writer queue.
             queue.add(new byte[]{KEY_RELEASE});
             queue.add(new byte[]{VIEWPORT_SUPPORTED});
+            queue.add(new byte[]{KEY_PREVIEW_STATE});
             ready = true;
             writer = new Thread(() -> sendQueued(output, outgoing), "kpb-send");
             writer.start();
             listener.configured(this, Byte.toUnsignedInt(configuration[1]));
             long sequence = 1;
             while (isReady()) {
-                byte[] message = read(input, incoming, sequence++);
+                byte[] message = incoming.read(input, sequence++);
                 if (message[0] == CONFIGURATION && message.length == 2) {
                     listener.configured(this, Byte.toUnsignedInt(message[1]));
                 } else if (message[0] == STATUS && message.length >= 2) {
@@ -188,18 +215,17 @@ final class BridgeClient {
                     int separator = text.indexOf('\n');
                     listener.actionFeedback(this, phase, separator < 0 ? text : text.substring(0, separator),
                             separator < 0 ? "" : text.substring(separator + 1));
-                } else if (message[0] == SCREEN_ANSWER && message.length >= 2) {
-                    listener.screenAnswer(this, new String(message, 1, message.length - 1, StandardCharsets.UTF_8));
-                } else if (message[0] == SCREEN_STATUS && message.length >= 2) {
-                    listener.screenStatus(this, ScreenStatus.fromWire(message[1]),
-                            new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
                 } else if (message[0] == DEVICE_ACTION && message.length >= 2) {
                     listener.deviceAction(this, Byte.toUnsignedInt(message[1]),
                             new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
-                } else if (message[0] == PONG && message.length == 1) {
-                    socket.setSoTimeout(11_000);
-                } else if (message[0] == SCREEN_VIEWPORT) {
-                    listener.screenViewport(this, message);
+                } else if (message[0] == SCREEN_SESSION && message.length >= 7) {
+                    int sessionId = ByteBuffer.wrap(message, 1, 4).getInt();
+                    if (sessionId != 0 && receiveScreenSignal(sessionId, Arrays.copyOfRange(message, 5, message.length))) {
+                        taggedScreenReplies = true;
+                    }
+                } else if (!taggedScreenReplies) {
+                    // Old peers have no session ID. PONG and unknown packets fall through here.
+                    receiveScreenSignal(0, message);
                 }
             }
         } catch (IOException | GeneralSecurityException error) {
@@ -212,18 +238,37 @@ final class BridgeClient {
         }
     }
 
-    private void sendQueued(DataOutputStream output, SecretKeySpec key) {
+    private boolean receiveScreenSignal(int sessionId, byte[] message) {
+        if (message.length < 2) return false;
+        if (message[0] == SCREEN_ANSWER) {
+            listener.screenAnswer(this, sessionId, new String(message, 1, message.length - 1, StandardCharsets.UTF_8));
+        } else if (message[0] == SCREEN_STATUS) {
+            listener.screenStatus(this, sessionId, ScreenStatus.fromWire(message[1]),
+                    new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
+        } else if (message[0] == SCREEN_VIEWPORT) {
+            listener.screenViewport(this, sessionId, message);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean matchesScreenSession(int activeSession, int incomingSession) {
+        return incomingSession == 0 || activeSession == incomingSession;
+    }
+
+    private void sendQueued(DataOutputStream output, FrameCipher outgoing) {
         long sequence = 1;
         long nextPing = System.nanoTime();
         try {
             while (isReady()) {
                 long wait = nextPing - System.nanoTime();
                 if (wait <= 0) {
-                    write(output, key, sequence++, new byte[]{PING});
+                    outgoing.write(output, sequence++, new byte[]{PING});
                     nextPing = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
                 } else {
                     byte[] packet = queue.poll(wait, TimeUnit.NANOSECONDS);
-                    if (packet != null) write(output, key, sequence++, packet);
+                    if (packet != null) outgoing.write(output, sequence++, packet);
                 }
             }
         } catch (InterruptedException stopped) {
@@ -233,7 +278,7 @@ final class BridgeClient {
         }
     }
 
-    private static SecretKeySpec key(byte[] secret, byte[] challenge, String direction) throws GeneralSecurityException {
+    static SecretKeySpec key(byte[] secret, byte[] challenge, String direction) throws GeneralSecurityException {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret, "HmacSHA256"));
         mac.update(MAGIC);
@@ -241,26 +286,38 @@ final class BridgeClient {
         return new SecretKeySpec(mac.doFinal(direction.getBytes(StandardCharsets.US_ASCII)), "AES");
     }
 
-    private static byte[] read(DataInputStream input, SecretKeySpec key, long counter) throws IOException, GeneralSecurityException {
-        int size = input.readInt();
-        if (size < 17 || size > MAX_FRAME) throw new IOException("网络消息长度无效");
-        byte[] bytes = new byte[size];
-        input.readFully(bytes);
-        return crypt(Cipher.DECRYPT_MODE, key, counter, bytes);
-    }
+    // Each direction owns a cipher for this connection. Every record still uses its own sequence nonce.
+    static final class FrameCipher {
+        private final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        private final ByteBuffer nonce = ByteBuffer.allocate(12);
+        private final int mode;
+        private final SecretKeySpec key;
 
-    private static void write(DataOutputStream output, SecretKeySpec key, long counter, byte[] plaintext) throws IOException, GeneralSecurityException {
-        byte[] sealed = crypt(Cipher.ENCRYPT_MODE, key, counter, plaintext);
-        output.writeInt(sealed.length);
-        output.write(sealed);
-        output.flush();
-    }
+        FrameCipher(int mode, SecretKeySpec key) throws GeneralSecurityException {
+            this.mode = mode;
+            this.key = key;
+        }
 
-    private static byte[] crypt(int mode, SecretKeySpec key, long counter, byte[] input) throws GeneralSecurityException {
-        byte[] nonce = ByteBuffer.allocate(12).putInt(0).putLong(counter).array();
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode, key, new GCMParameterSpec(128, nonce));
-        return cipher.doFinal(input);
+        byte[] read(DataInputStream input, long counter) throws IOException, GeneralSecurityException {
+            int size = input.readInt();
+            if (size < 17 || size > MAX_FRAME) throw new IOException("网络消息长度无效");
+            byte[] bytes = new byte[size];
+            input.readFully(bytes);
+            return crypt(counter, bytes);
+        }
+
+        void write(DataOutputStream output, long counter, byte[] plaintext) throws IOException, GeneralSecurityException {
+            byte[] sealed = crypt(counter, plaintext);
+            output.writeInt(sealed.length);
+            output.write(sealed);
+            output.flush();
+        }
+
+        private byte[] crypt(long counter, byte[] input) throws GeneralSecurityException {
+            nonce.putLong(4, counter);
+            cipher.init(mode, key, new GCMParameterSpec(128, nonce.array()));
+            return cipher.doFinal(input);
+        }
     }
 
     static byte[] parseCode(String code) {

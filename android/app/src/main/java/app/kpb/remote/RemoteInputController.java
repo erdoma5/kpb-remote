@@ -8,6 +8,8 @@ import java.util.Set;
 final class RemoteInputController {
     static final int DEFAULT_VOICE_KEY = 10;
     static final long VOICE_HOLD_MILLIS = 200;
+    static final float AXIS_RELEASE_THRESHOLD = 0.3f;
+    static final float AXIS_PRESS_THRESHOLD = 0.6f;
 
     enum Press {
         IGNORED,
@@ -85,11 +87,11 @@ final class RemoteInputController {
     }
 
     AxisAction axis(String token, int key, float value, boolean canControl) {
-        if (value < 0.3f) {
+        if (value < AXIS_RELEASE_THRESHOLD) {
             axesAwaitingRelease.remove(token);
             return pressed.containsKey(token) ? AxisAction.RELEASE : AxisAction.NONE;
         }
-        if (value > 0.6f) {
+        if (value > AXIS_PRESS_THRESHOLD) {
             if (!canControl) {
                 axesAwaitingRelease.add(token);
                 return AxisAction.NONE;

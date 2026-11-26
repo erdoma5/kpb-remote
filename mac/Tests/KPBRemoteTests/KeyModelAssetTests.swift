@@ -34,14 +34,25 @@ final class KeyModelAssetTests: XCTestCase {
 
         let shoulders: [KPBKey] = [.l1, .l2, .r1, .r2]
         let capNames = shoulders.map { "\($0.title) sculpted shoulder cap" }
+        let frontLegends = ["select", "equal", "start"]
         for name in ["Lower front fascia", "Rear shell · tapered display housing and raised grip",
-                     "A convex cap", "D-pad single-piece cross keycap", "SELECT keycap", "Satin amber power keycap"] + capNames {
+                     "A convex cap", "D-pad single-piece cross keycap", "SELECT keycap", "Satin amber power keycap"]
+            + capNames + frontLegends.map({ "\($0) molded panel label" }) {
             for primitive in try primitives(named: name) {
                 let extensions = try XCTUnwrap(primitive["extensions"] as? [String: [String: Any]], name)
                 let mappings = try XCTUnwrap(extensions[variantExtension]?["mappings"] as? [[String: Any]], name)
                 XCTAssertEqual(mappings.flatMap { $0["variants"] as? [Int] ?? [] }.sorted(), Array(variants.indices), name)
                 XCTAssertEqual(Set(mappings.compactMap { $0["material"] as? Int }).count, variants.count, name)
             }
+        }
+
+        for name in frontLegends {
+            let legend = try node(named: "\(name) molded panel label")
+            let position = try XCTUnwrap(legend["translation"] as? [Double])
+            let key = try node(named: "KEY_\(name.uppercased())")
+            let keyPosition = try XCTUnwrap(key["translation"] as? [Double])
+            XCTAssertEqual(position[0], keyPosition[0], accuracy: 0.00001, name)
+            XCTAssertLessThan(position[1], keyPosition[1], name)
         }
 
         for (key, capName) in zip(shoulders, capNames) {
@@ -91,7 +102,7 @@ final class KeyModelAssetTests: XCTestCase {
             let legendName = "\(finish.rawValue) · Lower fascia legends"
             let legend = try XCTUnwrap(materials.first { $0["name"] as? String == legendName }, legendName)
             let color = (legend["pbrMetallicRoughness"] as? [String: Any])?["baseColorFactor"] as? [Double]
-            XCTAssertEqual(color?.last ?? 1, finish == .atomsWhite ? 0 : 1, legendName)
+            XCTAssertEqual(color?.last ?? 1, 1, legendName)
         }
     }
 }

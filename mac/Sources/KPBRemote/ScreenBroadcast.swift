@@ -23,6 +23,7 @@ struct ScreenChoice: Identifiable {
 // Signaling and session state are owned by the main queue, as is RemoteServer.
 final class ScreenBroadcast: ObservableObject {
     private static let sharingPreference = "allowPairedDesktop"
+    private let defaults: UserDefaults
     @Published private(set) var allowed = false
     @Published private(set) var captureGranted = CGPreflightScreenCaptureAccess()
     @Published private(set) var choices = [ScreenChoice(id: .mainDisplay, name: "主显示器（整屏）")]
@@ -43,6 +44,7 @@ final class ScreenBroadcast: ObservableObject {
     }
     private var session: ScreenVideoSession?
     private var negotiation: UUID?
+    private var wireSessionID: UInt32?
     private var installedSource: ScreenSource?
     private var windowCheck: (id: CGWindowID, time: TimeInterval, match: DesktopInput.Target?)?
     private var filterChange: Task<Void, Error>?
@@ -56,8 +58,9 @@ final class ScreenBroadcast: ObservableObject {
     private var touchToken: UInt32 = 0
     private var touchGeometry: ViewportGeometry?
 
-    init() {
-        if UserDefaults.standard.bool(forKey: Self.sharingPreference) {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if defaults.bool(forKey: Self.sharingPreference) {
             allowed = captureGranted
             status = allowed ? "等待 KPB 进入桌面" : "请允许 KPB Remote 录制屏幕，授权后重新打开 App"
         }
@@ -83,7 +86,7 @@ final class ScreenBroadcast: ObservableObject {
 
     func setAllowed(_ value: Bool) {
         guard value else {
-            UserDefaults.standard.set(false, forKey: Self.sharingPreference)
+            defaults.set(false, forKey: Self.sharingPreference)
             allowed = false
             stop("Mac 已关闭远程桌面", notify: .ended)
             return
@@ -94,7 +97,7 @@ final class ScreenBroadcast: ObservableObject {
             return
         }
         allowed = true
-        UserDefaults.standard.set(true, forKey: Self.sharingPreference)
+        defaults.set(true, forKey: Self.sharingPreference)
         status = "等待 KPB 进入桌面"
         refreshSources()
     }
@@ -133,21 +136,23 @@ final class ScreenBroadcast: ObservableObject {
         }
     }
 
-    func acceptOffer(_ offer: String, usesViewport: Bool = false, detailed: Bool = false) {
+    func acceptOffer(_ offer: String, sessionID: UInt32? = nil, usesViewport: Bool = false, detailed: Bool = false) {
         guard allowed else {
-            report(status == "远程桌面未开启" || status == "Mac 已关闭远程桌面"
-                   ? "请先在 Mac 的「远程桌面」开启共享" : status, kind: .ended)
+            let message = status == "远程桌面未开启" || status == "Mac 已关闭远程桌面"
+                ? "请先在 Mac 的「远程桌面」开启共享" : status
+            sendStatus(message, kind: .ended, sessionID: sessionID)
             return
         }
         let media = offer.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("m=") }
         guard media.count == 1, media[0].hasPrefix("m=video "), offer.contains("a=recvonly") else {
-            report("串流请求必须是单路只读视频", kind: .ended)
+            sendStatus("串流请求必须是单路只读视频", kind: .ended, sessionID: sessionID)
             return
         }
         stop("正在建立视频连接")
         let id = UUID()
         let connectionFailure: Wire.ScreenStatus = detailed ? .detailFailed : .ended
         negotiation = id
+        wireSessionID = sessionID
         report(status)
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -160,7 +165,7 @@ final class ScreenBroadcast: ObservableObject {
                 self.installedSource = source
                 stream.onAnswer = { [weak self] answer in
                     guard let self, self.negotiation == id else { return }
-                    self.send?(Wire.screenAnswer, Data(answer.utf8))
+                    self.sendCurrentSignal(Wire.screenAnswer, Data(answer.utf8))
                 }
                 stream.onState = { [weak self] connected in
                     guard let self, self.negotiation == id else { return }
@@ -190,9 +195,17 @@ final class ScreenBroadcast: ObservableObject {
         }
     }
 
+    func stopFromRemote(sessionID: UInt32?) -> Bool {
+        guard sessionID == wireSessionID else { return false }
+        stop("KPB 已停止观看")
+        return true
+    }
+
     func stop(_ reason: String = "串流已结束", notify remoteStatus: Wire.ScreenStatus? = nil) {
         let wasStreaming = negotiation != nil
+        let endedSessionID = wireSessionID
         negotiation = nil
+        wireSessionID = nil
         installedSource = nil
         pointerLanding = nil
         windowCheck = nil
@@ -211,8 +224,12 @@ final class ScreenBroadcast: ObservableObject {
         old?.close()
         active = false
         status = reason
-        if wasStreaming { onControlInvalidated?() }
-        if let remoteStatus { report(reason, kind: remoteStatus) }
+        if wasStreaming {
+            onControlInvalidated?()
+            if let remoteStatus {
+                sendStatus(reason, kind: remoteStatus, sessionID: endedSessionID)
+            }
+        }
     }
 
     var pointerBounds: CGRect? {
@@ -269,7 +286,7 @@ final class ScreenBroadcast: ObservableObject {
         filterChange?.cancel()
         session.enabledFrames(false)
         if session.usesViewport {
-            send?(Wire.screenViewport, Data([ViewportPacket.switching]))
+            sendCurrentSignal(Wire.screenViewport, Data([ViewportPacket.switching]))
             publishPointer(Data([ViewportPacket.hidden]))
         }
         let previous = filterChange
@@ -354,7 +371,7 @@ final class ScreenBroadcast: ObservableObject {
         lastViewportPointer = nil
         pointerInputPending = false
         touchGeometry = nil
-        send?(Wire.screenViewport, Data([ViewportPacket.reset]))
+        sendCurrentSignal(Wire.screenViewport, Data([ViewportPacket.reset]))
     }
 
     private func publishSourceInfo() {
@@ -372,7 +389,7 @@ final class ScreenBroadcast: ObservableObject {
         }
         guard packet != lastSourceInfo else { return }
         lastSourceInfo = packet
-        send?(Wire.screenViewport, packet)
+        sendCurrentSignal(Wire.screenViewport, packet)
     }
 
     private func publishViewport() {
@@ -385,13 +402,13 @@ final class ScreenBroadcast: ObservableObject {
         }
         let content = geometry.contentPacket
         if lastViewportGeometry != content {
-            send?(Wire.screenViewport, content)
+            sendCurrentSignal(Wire.screenViewport, content)
             lastViewportGeometry = content
         }
         if installedSource == selected, touchGeometry.map({ geometry.hasSameTouchLayout(as: $0) }) != true {
             touchToken = touchToken == UInt32.max ? 1 : touchToken + 1
             touchGeometry = geometry
-            send?(Wire.screenViewport, ViewportPacket.touchTargetPacket(touchToken))
+            sendCurrentSignal(Wire.screenViewport, ViewportPacket.touchTargetPacket(touchToken))
             session?.refreshTouchVideo(for: geometry)
         }
         guard let pointer = CGEvent(source: nil)?.location, let packet = geometry.pointerPacket(at: pointer) else {
@@ -404,17 +421,33 @@ final class ScreenBroadcast: ObservableObject {
     private func invalidateTouchTarget() {
         guard touchGeometry != nil else { return }
         touchGeometry = nil
-        send?(Wire.screenViewport, ViewportPacket.touchTargetPacket(0))
+        sendCurrentSignal(Wire.screenViewport, ViewportPacket.touchTargetPacket(0))
     }
 
     private func publishPointer(_ packet: Data, force: Bool = false) {
         guard force || lastViewportPointer != packet else { return }
         lastViewportPointer = packet
-        send?(Wire.screenViewport, packet)
+        sendCurrentSignal(Wire.screenViewport, packet)
     }
 
-    private func report(_ message: String, kind: Wire.ScreenStatus = .info) {
-        send?(Wire.screenStatus, Data([kind.rawValue]) + Data(message.utf8))
+    private func report(_ message: String) {
+        sendStatus(message, kind: .info, sessionID: wireSessionID)
+    }
+
+    private func sendStatus(_ message: String, kind: Wire.ScreenStatus, sessionID: UInt32?) {
+        sendScreenSignal(Wire.screenStatus, Data([kind.rawValue]) + Data(message.utf8), sessionID: sessionID)
+    }
+
+    private func sendCurrentSignal(_ type: UInt8, _ payload: Data) {
+        sendScreenSignal(type, payload, sessionID: wireSessionID)
+    }
+
+    private func sendScreenSignal(_ type: UInt8, _ payload: Data, sessionID: UInt32?) {
+        if let sessionID {
+            send?(Wire.screenSession, Wire.ScreenSessionTag(id: sessionID, type: type).payload + payload)
+        } else {
+            send?(type, payload)
+        }
     }
 
     private static func shareableContent() async throws -> SCShareableContent {

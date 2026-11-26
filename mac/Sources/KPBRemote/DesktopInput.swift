@@ -10,13 +10,9 @@ enum DesktopInput {
         let window: AXUIElement?
 
         func isCurrent() -> Bool {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            guard let window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
             let focusedWindow: AXUIElement? = attribute(app, kAXFocusedWindowAttribute)
-            switch (window, focusedWindow) {
-            case let (original?, current?): return CFEqual(original, current)
-            case (nil, nil): return true
-            default: return false
-            }
+            return matchesAccessibilityElement(window, focusedWindow)
         }
     }
 
@@ -45,28 +41,66 @@ enum DesktopInput {
     }
 
     static func captureReturnTarget(timeout: Float = 0.25) -> Target? {
-        guard AXIsProcessTrusted() else { return nil }
-        return frontmostTarget(timeout: timeout)
+        guard AXIsProcessTrusted(), let target = frontmostTarget(timeout: timeout), target.window != nil else { return nil }
+        return target
     }
 
     struct ReturnTarget {
         let window: Target
-        let element: AXUIElement?
+        let element: AXUIElement
 
         func isCurrent() -> Bool {
-            guard window.isCurrent() else { return false }
+            guard AXIsProcessTrusted(), window.isCurrent() else { return false }
             let current: AXUIElement? = attribute(window.app, kAXFocusedUIElementAttribute)
-            switch (element, current) {
-            case let (original?, focused?): return CFEqual(original, focused)
-            case (nil, nil): return true
-            default: return false
-            }
+            return matchesAccessibilityElement(element, current)
         }
     }
 
-    static func captureReturnFocus() -> ReturnTarget? {
-        guard let window = captureReturnTarget() else { return nil }
-        return ReturnTarget(window: window, element: attribute(window.app, kAXFocusedUIElementAttribute))
+    static func matchesAccessibilityElement(_ original: AXUIElement?, _ current: AXUIElement?) -> Bool {
+        guard let original, let current else { return false }
+        return CFEqual(original, current)
+    }
+
+    static func captureReturnFocus(timeout: Float = 0.25) -> ReturnTarget? {
+        guard let window = captureReturnTarget(timeout: timeout),
+              let element: AXUIElement = attribute(window.app, kAXFocusedUIElementAttribute) else { return nil }
+        let target = ReturnTarget(window: window, element: element)
+        return target.isCurrent() ? target : nil
+    }
+
+    static func captureTranscriptionProbe() -> (() -> String?)? {
+        guard let focus = captureReturnFocus(timeout: 0.05) else { return nil }
+        AXUIElementSetMessagingTimeout(focus.element, 0.05)
+        guard let role: String = attribute(focus.element, kAXRoleAttribute),
+              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
+              (attribute(focus.element, kAXSubroleAttribute) as String?) != kAXSecureTextFieldSubrole,
+              let before: String = attribute(focus.element, kAXValueAttribute) else { return nil }
+        var selection = CFRange(location: before.utf16.count, length: 0)
+        if let raw: CFTypeRef = attribute(focus.element, kAXSelectedTextRangeAttribute),
+           CFGetTypeID(raw) == AXValueGetTypeID() {
+            guard AXValueGetValue(raw as! AXValue, .cfRange, &selection) else { return nil }
+        }
+        // With no caret information, only an append gives sufficient evidence.
+        let range = NSRange(location: selection.location, length: selection.length)
+        return {
+            guard focus.isCurrent(), let after: String = attribute(focus.element, kAXValueAttribute) else { return nil }
+            return insertedText(in: after, replacing: range, of: before)
+        }
+    }
+
+    static func insertedText(in after: String, replacing range: NSRange, of before: String) -> String? {
+        let original = before.utf16
+        let updated = after.utf16
+        guard range.location >= 0, range.length >= 0, range.location <= original.count,
+              range.length <= original.count - range.location else { return nil }
+        let prefix = original.prefix(range.location)
+        let suffix = original.dropFirst(range.location + range.length)
+        guard updated.count >= prefix.count + suffix.count, updated.starts(with: prefix),
+              updated.suffix(suffix.count).elementsEqual(suffix) else { return nil }
+        let added = updated.dropFirst(prefix.count).dropLast(suffix.count)
+        guard !added.elementsEqual(original.dropFirst(range.location).prefix(range.length)) else { return nil }
+        let text = String(decoding: added, as: UTF16.self)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     static func attribute<T>(_ node: AXUIElement, _ name: String) -> T? {

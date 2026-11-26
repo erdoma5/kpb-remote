@@ -28,6 +28,7 @@ final class VoiceSessionController {
     private let makeRoute: (AudioDevice) throws -> VoiceRouteDriving
     private let routeAvailable: () -> Bool
     private let postFunctionKey: (Bool) -> Bool
+    private let captureTranscriptionProbe: () -> (() -> String?)?
     private let now: () -> Date
     private let schedule: (TimeInterval, @escaping () -> Void) -> Void
     private var routing: VoiceRouteDriving?
@@ -36,7 +37,7 @@ final class VoiceSessionController {
     private var pendingAudio = Data()
     private var released = false
     private var pendingSubmission: (() -> Void)?
-    private var waitForManualTranscription = false
+    private var shortTapToSend = false
     private var started = Date.distantPast
     private var lastAudio = Date.distantPast
 
@@ -51,6 +52,7 @@ final class VoiceSessionController {
         makeRoute: @escaping (AudioDevice) throws -> VoiceRouteDriving = { try VoiceRouting(device: $0) },
         routeAvailable: @escaping () -> Bool = { VoiceRouting.weTypeInstalled },
         postFunctionKey: @escaping (Bool) -> Bool = { postKey(kVK_Function, down: $0, flags: .maskSecondaryFn) },
+        captureTranscriptionProbe: @escaping () -> (() -> String?)? = DesktopInput.captureTranscriptionProbe,
         now: @escaping () -> Date = { Date() },
         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -60,13 +62,14 @@ final class VoiceSessionController {
         self.makeRoute = makeRoute
         self.routeAvailable = routeAvailable
         self.postFunctionKey = postFunctionKey
+        self.captureTranscriptionProbe = captureTranscriptionProbe
         self.now = now
         self.schedule = schedule
     }
 
     @discardableResult
     func start(device: AudioDevice, tool: VoiceTool, accessibilityTrusted: Bool, settingUpBlackHole: Bool,
-               waitForManualTranscription: Bool = false) -> Bool {
+               shortTapToSend: Bool = false) -> Bool {
         guard !isRecording else {
             finish("上一次录音仍在结束，请稍后再按", stopCapture: true)
             return false
@@ -87,7 +90,7 @@ final class VoiceSessionController {
         let id = UUID()
         session = id
         released = false
-        self.waitForManualTranscription = waitForManualTranscription
+        self.shortTapToSend = shortTapToSend
         isRecording = true
         onRecordingChange?(true)
         onPreviewChange?(true)
@@ -147,19 +150,38 @@ final class VoiceSessionController {
         if !waitForTranscription || stopCapture { cancelSubmission() }
         watchdog?.invalidate()
         watchdog = nil
-        let shouldWait = waitForTranscription && holdsFunctionKey && (routing != nil || waitForManualTranscription)
-        if holdsFunctionKey { _ = postFunctionKey(false) }
+        let shouldWait = waitForTranscription && holdsFunctionKey && (routing != nil || shortTapToSend)
+        let probe = shouldWait && shortTapToSend ? captureTranscriptionProbe() : nil
+        let didRelease = !holdsFunctionKey || postFunctionKey(false)
         holdsFunctionKey = false
         pendingAudio.removeAll()
         audio.close()
-        if shouldWait {
+        if shouldWait && didRelease {
             status("已松开 Fn，等待语音转写写入输入框")
             schedule(1) { [weak self] in
-                guard let self, self.session == id else { return }
-                self.complete(message, stopCapture: stopCapture)
+                self?.checkTranscription(for: id, message: message, stopCapture: stopCapture, probe: probe,
+                                         previous: nil, checksRemaining: 4)
             }
         } else {
+            if !didRelease { cancelSubmission() }
+            complete(didRelease ? message : "无法释放语音键 Fn，请检查 Mac 辅助功能", stopCapture: stopCapture || !didRelease)
+        }
+    }
+
+    private func checkTranscription(for id: UUID, message: String, stopCapture: Bool,
+                                    probe: (() -> String?)?, previous: String?, checksRemaining: Int) {
+        guard session == id else { return }
+        guard pendingSubmission != nil else { complete(message, stopCapture: stopCapture); return }
+        let text = probe?()
+        if let text, text == previous {
+            complete(message, stopCapture: stopCapture, transcriptionConfirmed: true)
+        } else if probe == nil || checksRemaining == 0 {
             complete(message, stopCapture: stopCapture)
+        } else {
+            schedule(0.25) { [weak self] in
+                self?.checkTranscription(for: id, message: message, stopCapture: stopCapture, probe: probe,
+                                         previous: text, checksRemaining: checksRemaining - 1)
+            }
         }
     }
 
@@ -202,7 +224,7 @@ final class VoiceSessionController {
         schedule(3, finish)
     }
 
-    private func complete(_ message: String, stopCapture: Bool) {
+    private func complete(_ message: String, stopCapture: Bool, transcriptionConfirmed: Bool = false) {
         session = nil
         let submit = pendingSubmission
         pendingSubmission = nil
@@ -211,9 +233,11 @@ final class VoiceSessionController {
         isRecording = false
         isDraining = false
         onRecordingChange?(false)
-        let text = restored ? message : "\(message)。上次麦克风或输入法恢复失败，请检查 macOS 设置"
+        let outcome = submit != nil && !transcriptionConfirmed && restored
+            ? "暂未确认转写已写入，请看到草稿后再短按发送" : message
+        let text = restored ? outcome : "\(outcome)。上次麦克风或输入法恢复失败，请检查 macOS 设置"
         status(text, kind: stopCapture ? .stopCapture : .voiceFinished)
-        if restored { submit?() }
+        if restored && transcriptionConfirmed { submit?() }
     }
 
     private func status(_ text: String, kind: Wire.Status = .info) {

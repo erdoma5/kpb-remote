@@ -65,6 +65,8 @@ final class VoiceSessionControllerTests: XCTestCase {
         let controller = VoiceSessionController(
             audio: audio,
             makeRoute: { _ in route },
+            routeAvailable: { true },
+            postFunctionKey: { _ in true },
             schedule: { delay, work in scheduled.append((delay, work)) }
         )
 
@@ -100,6 +102,8 @@ final class VoiceSessionControllerTests: XCTestCase {
         let controller = VoiceSessionController(
             audio: audio,
             makeRoute: { _ in route },
+            routeAvailable: { true },
+            postFunctionKey: { _ in true },
             schedule: { delay, work in scheduled.append((delay, work)) }
         )
         controller.onStatus = { text, _ in statuses.append(text) }
@@ -123,6 +127,7 @@ final class VoiceSessionControllerTests: XCTestCase {
         let controller = VoiceSessionController(
             audio: audio,
             makeRoute: { _ in route },
+            routeAvailable: { true },
             postFunctionKey: { functionKeys.append($0); return true },
             schedule: { _, work in scheduled.append(work) }
         )
@@ -172,6 +177,8 @@ final class VoiceSessionControllerTests: XCTestCase {
         let controller = VoiceSessionController(
             audio: audio,
             makeRoute: { _ in route },
+            routeAvailable: { true },
+            postFunctionKey: { _ in true },
             schedule: { _, work in work() }
         )
         controller.onStatus = { statuses.append(($0, $1)) }
@@ -200,10 +207,16 @@ final class VoiceSessionControllerTests: XCTestCase {
         var submissions = 0
         let controller = VoiceSessionController(
             audio: audio, makeRoute: { _ in route },
+            routeAvailable: { true },
             postFunctionKey: { functionKeys.append($0); return true },
+            captureTranscriptionProbe: {
+                XCTAssertEqual(functionKeys, [true])
+                return { "语音草稿" }
+            },
             schedule: { _, work in scheduled.append(work) }
         )
-        controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false)
+        controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false,
+                         shortTapToSend: true)
         controller.submitAfterTranscription { XCTFail("The voice key is still held") }
         controller.release()
         controller.submitAfterTranscription {
@@ -224,6 +237,8 @@ final class VoiceSessionControllerTests: XCTestCase {
         XCTAssertEqual(functionKeys, [true, false])
         XCTAssertEqual(submissions, 0)
         scheduled.removeFirst()()
+        XCTAssertEqual(submissions, 0)
+        scheduled.removeFirst()()
         XCTAssertEqual(submissions, 1)
     }
 
@@ -231,20 +246,72 @@ final class VoiceSessionControllerTests: XCTestCase {
         let audio = FakeVoiceAudio()
         var scheduled: [() -> Void] = []
         var submissions = 0
+        var text: String?
         let controller = VoiceSessionController(
             audio: audio, postFunctionKey: { _ in true },
+            captureTranscriptionProbe: { { text } },
             schedule: { _, work in scheduled.append(work) }
         )
         controller.start(device: device, tool: .manual, accessibilityTrusted: true, settingUpBlackHole: false,
-                         waitForManualTranscription: true)
+                         shortTapToSend: true)
         controller.stop()
         XCTAssertFalse(controller.holdsFunctionKey)
         controller.submitAfterTranscription { submissions += 1 }
         XCTAssertEqual(submissions, 0)
         scheduled.removeFirst()()
+        XCTAssertEqual(submissions, 0)
+        text = "还在转写"
+        scheduled.removeLast()()
+        text = "转写完成"
+        scheduled.removeLast()()
+        XCTAssertEqual(submissions, 0)
+        scheduled.removeLast()()
         XCTAssertEqual(submissions, 1)
         scheduled.removeFirst()()
         XCTAssertEqual(submissions, 1)
+    }
+
+    func testUnconfirmedTranscriptionRestoresRouteAndRequiresAnotherTap() {
+        let route = FakeVoiceRoute()
+        var statuses: [String] = []
+        var submissions = 0
+        let controller = VoiceSessionController(
+            audio: FakeVoiceAudio(), makeRoute: { _ in route }, routeAvailable: { true },
+            postFunctionKey: { _ in true }, captureTranscriptionProbe: { { nil } },
+            schedule: { _, work in work() }
+        )
+        controller.onStatus = { text, _ in statuses.append(text) }
+        controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false,
+                         shortTapToSend: true)
+        controller.release()
+        controller.submitAfterTranscription { submissions += 1 }
+        controller.stop()
+        XCTAssertFalse(controller.isRecording)
+        XCTAssertEqual(route.restoreCount, 1)
+        XCTAssertEqual(submissions, 0)
+        XCTAssertTrue(statuses.last?.contains("再短按发送") == true)
+
+        controller.submitAfterTranscription { submissions += 1 }
+        XCTAssertEqual(submissions, 1)
+    }
+
+    func testFailedFunctionKeyReleaseCancelsQueuedTapAndRestoresRoute() {
+        let route = FakeVoiceRoute()
+        var lastStatus: Wire.Status?
+        let controller = VoiceSessionController(
+            audio: FakeVoiceAudio(), makeRoute: { _ in route }, routeAvailable: { true },
+            postFunctionKey: { down in down }, captureTranscriptionProbe: { { "草稿" } },
+            schedule: { _, work in work() }
+        )
+        controller.onStatus = { _, kind in lastStatus = kind }
+        controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false,
+                         shortTapToSend: true)
+        controller.release()
+        controller.submitAfterTranscription { XCTFail("Fn release failed") }
+        controller.stop()
+        XCTAssertEqual(lastStatus, .stopCapture)
+        XCTAssertEqual(route.restoreCount, 1)
+        XCTAssertFalse(controller.isRecording)
     }
 
     func testStoppingOrDisablingCancelsQueuedSubmission() {
@@ -252,11 +319,13 @@ final class VoiceSessionControllerTests: XCTestCase {
         let route = FakeVoiceRoute()
         var scheduled: [() -> Void] = []
         let controller = VoiceSessionController(
-            audio: audio, makeRoute: { _ in route }, postFunctionKey: { _ in true },
+            audio: audio, makeRoute: { _ in route }, routeAvailable: { true }, postFunctionKey: { _ in true },
+            captureTranscriptionProbe: { { "草稿" } },
             schedule: { _, work in scheduled.append(work) }
         )
         for interrupt in [{ controller.cancelSubmission() }, { controller.finish("断线") }] {
-            controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false)
+            controller.start(device: device, tool: .weType, accessibilityTrusted: true, settingUpBlackHole: false,
+                             shortTapToSend: true)
             controller.stop()
             controller.submitAfterTranscription { XCTFail("Cancelled input must never be submitted") }
             interrupt()

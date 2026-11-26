@@ -33,13 +33,37 @@ enum Wire {
     static let voiceKeyTap: UInt8 = 24
     static let videoDetail: UInt8 = 25
     static let actionFeedback: UInt8 = 26
+    static let keyPreviewState: UInt8 = 27
+    static let screenSession: UInt8 = 28
+
+    struct ScreenSessionTag: Equatable {
+        let id: UInt32
+        let type: UInt8
+
+        init(id: UInt32, type: UInt8) {
+            self.id = id
+            self.type = type
+        }
+
+        init?(_ packet: Data) {
+            guard packet.count >= 6, packet.first == Wire.screenSession else { return nil }
+            let id = packet.dropFirst().prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard id != 0, let type = packet.dropFirst(5).first else { return nil }
+            self.init(id: id, type: type)
+        }
+
+        var payload: Data {
+            Data([UInt8(truncatingIfNeeded: id >> 24), UInt8(truncatingIfNeeded: id >> 16),
+                  UInt8(truncatingIfNeeded: id >> 8), UInt8(truncatingIfNeeded: id), type])
+        }
+    }
 
     enum FeedbackPhase: UInt8 {
         case pulse, held, ended
     }
 
     enum DeviceAction: UInt8 {
-        case keyGuide = 1, streamControls, startMenuConfiguration, equalKeySetup, voiceTapConfiguration
+        case keyGuide = 1, streamControls, startMenuConfiguration, equalKeySetup, voiceTapConfiguration, keyPreviewConfiguration
     }
 
     enum Status: UInt8 {
@@ -76,6 +100,13 @@ final class RemoteServer {
     private var attempts: [UUID: RemotePeer] = [:]
     private var active: RemotePeer?
     private var secret = Data()
+    private let localEndpoint: NWEndpoint?
+
+    var listeningPort: UInt16? { listener?.port?.rawValue }
+
+    init(localEndpoint: NWEndpoint? = nil) {
+        self.localEndpoint = localEndpoint
+    }
 
     func start(secret: Data, bonjourID: String? = nil) throws {
         stop()
@@ -88,8 +119,10 @@ final class RemoteServer {
             tcp.keepaliveInterval = 3
             tcp.keepaliveCount = 3
         }
-        let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: Wire.port)!)
-        if let bonjourID {
+        parameters.requiredLocalEndpoint = localEndpoint
+        let port = localEndpoint == nil ? NWEndpoint.Port(rawValue: Wire.port)! : .any
+        let listener = try NWListener(using: parameters, on: port)
+        if localEndpoint == nil, let bonjourID {
             listener.service = NWListener.Service(name: Host.current().localizedName ?? "Mac",
                                                   type: QuickPairing.serviceType,
                                                   txtRecord: NWTXTRecord(["id": bonjourID, "pair": String(QuickPairing.port)]))
@@ -115,7 +148,7 @@ final class RemoteServer {
         closePeers()
     }
 
-    private func stop() {
+    func stop() {
         listener?.cancel()
         listener = nil
         closePeers()
