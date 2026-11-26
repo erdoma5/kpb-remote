@@ -10,6 +10,17 @@ enum VoiceTool: String, CaseIterable, Identifiable {
     var title: String { self == .weType ? "微信输入法" : "沿用当前设置" }
 }
 
+struct VoiceRoutePlan {
+    let changesInput: Bool
+    let changesSource: Bool
+    var changesSystemSettings: Bool { changesInput || changesSource }
+
+    init(currentInput: AudioDeviceID, targetInput: AudioDeviceID, currentSource: String, targetSource: String) {
+        changesInput = currentInput != targetInput
+        changesSource = currentSource != targetSource
+    }
+}
+
 /// Borrows the system input and keyboard input source for one voice session.
 /// Only restores selections that still belong to this session.
 final class VoiceRouting {
@@ -22,13 +33,15 @@ final class VoiceRouting {
         targetInput = device.objectID
         guard let input = Self.defaultInput() else { throw RoutingError.readInput }
         guard let source = Self.currentSourceID() else { throw RoutingError.readSource }
+        let plan = VoiceRoutePlan(currentInput: input, targetInput: targetInput,
+                                  currentSource: source, targetSource: Self.weTypeID)
 
         do {
-            if input != targetInput {
+            if plan.changesInput {
                 try Self.selectInput(targetInput)
                 previousInput = input
             }
-            if source != Self.weTypeID {
+            if plan.changesSource {
                 guard let weType = Self.source(withID: Self.weTypeID, includeDisabled: true) else {
                     throw RoutingError.weTypeMissing
                 }
@@ -47,6 +60,14 @@ final class VoiceRouting {
 
     static var weTypeInstalled: Bool { source(withID: weTypeID, includeDisabled: true) != nil }
 
+    static var dictationShortcutEnabled: Bool {
+        let hotkeys = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys")
+        let dictation = hotkeys?["164"] as? [String: Any]
+        return dictation?["enabled"] as? Bool ?? false
+    }
+
+    var changesSystemSettings: Bool { previousInput != nil || previousSource != nil }
+
     var isReady: Bool {
         Self.defaultInput() == targetInput && Self.currentSourceID() == Self.weTypeID
     }
@@ -56,14 +77,14 @@ final class VoiceRouting {
     func restore() -> Bool {
         var restored = true
         let currentInput = Self.defaultInput()
-        if let previousInput, currentInput == targetInput || currentInput == previousInput {
+        if let previousInput, currentInput == targetInput {
             do { try Self.selectInput(previousInput) }
             catch { restored = false }
         }
         self.previousInput = nil
 
         let currentSource = Self.currentSourceID()
-        if let previousSource, currentSource == Self.weTypeID || currentSource == previousSource {
+        if let previousSource, currentSource == Self.weTypeID {
             if let source = Self.source(withID: previousSource, includeDisabled: false) {
                 if TISSelectInputSource(source) != noErr { restored = false }
             } else {

@@ -116,23 +116,6 @@ enum MouseControl {
         return true
     }
 
-    static func scroll(_ directions: Set<MouseDirection>) {
-        let direction = directionVector(for: directions)
-        guard direction != .zero else { return }
-        _ = scrollPixels(vertical: Int32((-direction.dy * 7).rounded()),
-                         horizontal: Int32((-direction.dx * 7).rounded()))
-    }
-
-    static func scrollPixels(vertical: Int32, horizontal: Int32 = 0, at point: CGPoint? = nil) -> Bool {
-        guard let cursor = point ?? CGEvent(source: nil)?.location,
-              let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                  wheel1: vertical, wheel2: horizontal, wheel3: 0)
-        else { return false }
-        event.location = cursor
-        event.post(tap: .cghidEventTap)
-        return true
-    }
-
     static func click(_ button: CGMouseButton, at point: CGPoint? = nil) -> Bool {
         let types: (CGEventType, CGEventType) = button == .right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         guard let cursor = point ?? CGEvent(source: nil)?.location,

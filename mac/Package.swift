@@ -12,6 +12,10 @@ let package = Package(
             name: "KPBRemote",
             dependencies: [.product(name: "LiveKitWebRTC", package: "webrtc-xcframework")],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+        ),
+        .testTarget(
+            name: "KPBRemoteTests",
+            dependencies: ["KPBRemote"]
         )
     ]
 )

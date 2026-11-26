@@ -8,13 +8,13 @@ struct KPBRemoteApp: App {
     var body: some Scene {
         Window("KPB Remote", id: "remote") {
             RemoteWindow(model: model)
-                .frame(minWidth: 860, minHeight: 590)
+                .frame(minWidth: 900, minHeight: 640)
+                .tint(RemoteTheme.accent)
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1020, height: 650)
+        .defaultSize(width: 1100, height: 720)
         .windowResizability(.contentMinSize)
 
-        MenuBarExtra("KPB Remote", systemImage: model.recording ? "mic.fill" : "gamecontroller") {
+        MenuBarExtra {
             Text(model.message)
             Button("打开 KPB Remote") {
                 NSApplication.shared.activate(ignoringOtherApps: true)
@@ -22,12 +22,15 @@ struct KPBRemoteApp: App {
             }
             Divider()
             Button("退出 KPB Remote") { NSApplication.shared.terminate(nil) }
+        } label: {
+            Image(nsImage: RemoteMenuBarIcon.image(connected: model.connected, recording: model.recording))
+                .accessibilityLabel(model.recording ? "KPB Remote，录音中" : model.connected ? "KPB Remote，已连接" : "KPB Remote，等待连接")
         }
     }
 }
 
 private enum RemotePage: String, CaseIterable, Identifiable {
-    case keys, desktop, voice, connection
+    case keys, desktop, voice, connection, permissions
 
     var id: Self { self }
 
@@ -37,15 +40,7 @@ private enum RemotePage: String, CaseIterable, Identifiable {
         case .desktop: "远程桌面"
         case .voice: "语音输入"
         case .connection: "掌机连接"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .keys: "点选掌机上的按键，查看或编辑动作。"
-        case .desktop: "选择在掌机上显示的 Mac 画面。"
-        case .voice: "设置语音工具和接收掌机声音的设备。"
-        case .connection: "通过同一 Wi-Fi 连接 KPB 和这台 Mac。"
+        case .permissions: "系统权限"
         }
     }
 
@@ -55,18 +50,46 @@ private enum RemotePage: String, CaseIterable, Identifiable {
         case .desktop: "display"
         case .voice: "waveform"
         case .connection: "link"
+        case .permissions: "lock.shield"
         }
+    }
+}
+
+private struct SidebarNavigationLabel: View {
+    let item: RemotePage
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isSelected ? RemoteTheme.onAccent : RemoteTheme.accentText)
+                .frame(width: 28, height: 28)
+                .background(isSelected ? RemoteTheme.signal : RemoteTheme.accentSurface,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityHidden(true)
+            Text(item.title)
+                .font(.callout.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? RemoteTheme.accentText : .primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(isSelected ? RemoteTheme.accentSurface : isHovered ? RemoteTheme.secondarySurface : .clear,
+                    in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }
 
 private struct RemoteWindow: View {
     @ObservedObject var model: RemoteModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var page = RemotePage.keys
-    @State private var hoveredPage: RemotePage?
+    @State private var page: RemotePage? = .keys
     @State private var showsPairing = false
 
+    private var currentPage: RemotePage { page ?? .keys }
     private var connectionTitle: String {
         if model.connected { return "KPB 已连接" }
         return model.listening ? "等待 KPB 连接" : "连接服务未就绪"
@@ -74,169 +97,132 @@ private struct RemoteWindow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(RemoteAppearance.border).frame(width: 1).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                pageHeader
-                ZStack(alignment: .topLeading) {
-                    KeySettingsView(model: model, isVisible: page == .keys)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 16)
-                        .opacity(page == .keys ? 1 : 0)
-                        .allowsHitTesting(page == .keys)
-                        .accessibilityHidden(page != .keys)
-                    if page != .keys {
-                        ScrollView {
-                            settings
-                                .frame(maxWidth: 675, alignment: .leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 24)
-                                .padding(.bottom, 18)
-                        }
-                    }
-                }
-                statusBar
-            }
-            .background(RemoteAppearance.canvas)
-        }
-        .foregroundStyle(RemoteAppearance.ink)
-        .tint(RemoteAppearance.accent)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page)
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !model.recording && !model.testingAudio { model.refreshDevices() }
-        }
-        .sheet(isPresented: $showsPairing) {
-            QuickPairingSheet(approve: model.approvePairing, dismiss: { showsPairing = false })
-                .tint(RemoteAppearance.accent)
-        }
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 37, height: 37)
-                    .accessibilityHidden(true)
-                Text("KPB Remote")
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .padding(.leading, 4)
-            .padding(.bottom, 25)
-
-            VStack(spacing: 5) {
+            List {
                 ForEach(RemotePage.allCases) { item in
                     Button {
                         page = item
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 15, weight: .medium))
-                                .frame(width: 20)
-                                .accessibilityHidden(true)
-                            Text(item.title).font(.system(size: 13, weight: page == item ? .semibold : .medium))
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 11)
-                        .frame(height: 38)
-                        .contentShape(Rectangle())
-                        .background(navBackground(for: item), in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(page == item ? RemoteAppearance.accent : RemoteAppearance.muted)
+                        SidebarNavigationLabel(item: item, isSelected: currentPage == item)
                     }
                     .buttonStyle(.plain)
-                    .onHover { hoveredPage = $0 ? item : nil }
-                    .accessibilityAddTraits(page == item ? .isSelected : [])
+                    .accessibilityAddTraits(currentPage == item ? .isSelected : [])
                     .accessibilityIdentifier("page-\(item.rawValue)")
+                    .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
             }
-
-            Spacer(minLength: 20)
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(model.connected ? RemoteAppearance.accent : RemoteAppearance.muted)
-                        .frame(width: 7, height: 7)
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .frame(maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 10) {
+                    Image(nsImage: RemoteTheme.applicationIcon)
+                        .resizable()
+                        .frame(width: 38, height: 38)
                         .accessibilityHidden(true)
-                    Text(connectionTitle).font(.caption.weight(.medium))
-                }
-                if !model.connected && page != .connection {
-                    Button {
-                        showsPairing = true
-                    } label: {
-                        Label("配对掌机", systemImage: "plus")
-                            .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("KPB Remote")
+                            .font(.headline)
+                        Text("掌机与 Mac，自然连接")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .disabled(!model.listening)
-                    .accessibilityIdentifier("sidebar-pairing")
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
-            .foregroundStyle(RemoteAppearance.muted)
-            .padding(.horizontal, 5)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 9) {
+                        Circle()
+                            .fill(model.connected ? Color.green : Color.secondary.opacity(0.55))
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                        Text(connectionTitle)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(model.connected ? .primary : .secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityElement(children: .combine)
+                    if !model.connected {
+                        Button {
+                            showsPairing = true
+                        } label: {
+                            Label("配对掌机", systemImage: "plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!model.listening)
+                        .accessibilityIdentifier("sidebar-pairing")
+                    }
+                }
+                .padding(14)
+                .overlay(alignment: .top) { Divider() }
+            }
+            .frame(width: 208)
+            .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+                .navigationTitle(currentPage.title)
+                .toolbar {
+                    if currentPage == .keys || currentPage == .voice {
+                        ToolbarItem {
+                            Label("语音键 \(model.voiceKey.title)", systemImage: "mic")
+                                .font(.callout)
+                                .foregroundStyle(RemoteTheme.accentText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(RemoteTheme.accentSurface, in: Capsule())
+                        }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
         }
-        .padding(.top, 35)
-        .padding(.bottom, 19)
-        .padding(.horizontal, 14)
-        .frame(width: 177)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(RemoteAppearance.sidebar)
-    }
-
-    private var pageHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(page.title)
-                    .font(.system(size: 29, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(page.detail)
-                    .font(.callout)
-                    .foregroundStyle(RemoteAppearance.muted)
-            }
-            Spacer(minLength: 12)
-            if page == .keys || page == .voice {
-                RemotePill(title: "语音键 \(model.voiceKey.title)", symbol: "mic")
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.refreshPermissions()
+                if !model.recording && !model.testingAudio { model.refreshDevices() }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 29)
-        .padding(.bottom, 17)
+        .sheet(isPresented: $showsPairing) {
+            QuickPairingSheet(approve: model.approvePairing, dismiss: { showsPairing = false })
+        }
     }
 
-    private func navBackground(for item: RemotePage) -> Color {
-        if page == item { return RemoteAppearance.selected }
-        return hoveredPage == item ? RemoteAppearance.border.opacity(0.57) : .clear
-    }
-
-    @ViewBuilder private var settings: some View {
-        switch page {
-        case .keys: EmptyView()
+    @ViewBuilder private var detail: some View {
+        switch currentPage {
+        case .keys: KeySettingsView(model: model, isVisible: true)
         case .desktop: ScreenSettingsView(screen: model.screen)
         case .voice: VoiceSettingsView(model: model)
         case .connection: ConnectionSettingsView(model: model, showsPairing: $showsPairing)
+        case .permissions: PermissionSettingsView(model: model)
         }
     }
 
-    private var statusBar: some View {
-        let hasUpdate = model.recording || model.message != connectionTitle
-        return HStack(spacing: 8) {
-            if model.recording {
-                Label("录音中", systemImage: "mic.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(RemoteAppearance.accent)
+    @ViewBuilder private var statusBar: some View {
+        if model.recording || model.message != connectionTitle {
+            HStack(spacing: 8) {
+                if model.recording {
+                    Label("录音中", systemImage: "mic.fill")
+                        .foregroundStyle(.green)
+                }
+                Text(model.message)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(model.message)
+                Spacer(minLength: 0)
             }
-            Text(model.message)
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(model.message)
-            Spacer(minLength: 0)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .frame(height: 30)
+            .background(.bar)
         }
-        .foregroundStyle(RemoteAppearance.muted)
-        .padding(.horizontal, 24)
-        .frame(height: 32)
-        .overlay(alignment: .top) { Rectangle().fill(RemoteAppearance.border).frame(height: 1) }
-        .opacity(hasUpdate ? 1 : 0)
-        .accessibilityHidden(!hasUpdate)
     }
 }

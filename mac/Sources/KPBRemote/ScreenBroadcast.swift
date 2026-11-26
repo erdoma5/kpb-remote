@@ -24,19 +24,13 @@ struct ScreenChoice: Identifiable {
 final class ScreenBroadcast: ObservableObject {
     private static let sharingPreference = "allowPairedDesktop"
     @Published private(set) var allowed = false
+    @Published private(set) var captureGranted = CGPreflightScreenCaptureAccess()
     @Published private(set) var choices = [ScreenChoice(id: .mainDisplay, name: "主显示器（整屏）")]
     @Published private(set) var status = "远程桌面未开启"
     @Published private(set) var active = false
-    @Published var followsAppDisplay = UserDefaults.standard.object(forKey: "followsAppDisplay") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(followsAppDisplay, forKey: "followsAppDisplay")
-            if !followsAppDisplay { cancelAppFollow() }
-        }
-    }
     @Published var selected: ScreenSource = .mainDisplay {
         didSet {
             if selected != oldValue {
-                cancelAppFollow()
                 changeFilter()
             }
         }
@@ -52,7 +46,6 @@ final class ScreenBroadcast: ObservableObject {
     private var installedSource: ScreenSource?
     private var windowCheck: (id: CGWindowID, time: TimeInterval, match: DesktopInput.Target?)?
     private var filterChange: Task<Void, Error>?
-    private var appFollow: Task<Void, Never>?
     private var pointerLanding: (pid: pid_t?, point: CGPoint)?
     private var viewportTimer: DispatchSourceTimer?
     private var displayObserver: AnyCancellable?
@@ -65,19 +58,38 @@ final class ScreenBroadcast: ObservableObject {
 
     init() {
         if UserDefaults.standard.bool(forKey: Self.sharingPreference) {
-            allowed = CGPreflightScreenCaptureAccess()
+            allowed = captureGranted
             status = allowed ? "等待 KPB 进入桌面" : "请允许 KPB Remote 录制屏幕，授权后重新打开 App"
         }
+    }
+
+    func refreshPermission() {
+        captureGranted = CGPreflightScreenCaptureAccess()
+        if !captureGranted && allowed {
+            allowed = false
+            stop("屏幕录制权限已关闭", notify: .ended)
+        }
+    }
+
+    func requestPermission() {
+        captureGranted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+        if !captureGranted { status = "请在系统设置中允许屏幕录制，授权后重新打开 App" }
+    }
+
+    func openPermissionSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
+        NSWorkspace.shared.open(url)
     }
 
     func setAllowed(_ value: Bool) {
         guard value else {
             UserDefaults.standard.set(false, forKey: Self.sharingPreference)
             allowed = false
-            stop("Mac 已关闭远程桌面", notify: true)
+            stop("Mac 已关闭远程桌面", notify: .ended)
             return
         }
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+        captureGranted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+        guard captureGranted else {
             status = "请允许 KPB Remote 录制屏幕，授权后重新打开 App"
             return
         }
@@ -124,16 +136,17 @@ final class ScreenBroadcast: ObservableObject {
     func acceptOffer(_ offer: String, usesViewport: Bool = false, detailed: Bool = false) {
         guard allowed else {
             report(status == "远程桌面未开启" || status == "Mac 已关闭远程桌面"
-                   ? "请先在 Mac 的「远程桌面」开启共享" : status, terminal: true)
+                   ? "请先在 Mac 的「远程桌面」开启共享" : status, kind: .ended)
             return
         }
         let media = offer.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("m=") }
         guard media.count == 1, media[0].hasPrefix("m=video "), offer.contains("a=recvonly") else {
-            report("串流请求必须是单路只读视频", terminal: true)
+            report("串流请求必须是单路只读视频", kind: .ended)
             return
         }
         stop("正在建立视频连接")
         let id = UUID()
+        let connectionFailure: Wire.ScreenStatus = detailed ? .detailFailed : .ended
         negotiation = id
         report(status)
         Task { @MainActor [weak self] in
@@ -157,31 +170,30 @@ final class ScreenBroadcast: ObservableObject {
                         self.report(self.status)
                         self.startViewportUpdates()
                     } else {
-                        self.stop("视频连接已中断", notify: true)
+                        self.stop("视频连接已中断", notify: connectionFailure)
                     }
                 }
                 stream.onCaptureFailure = { [weak self] in
                     guard let self, self.negotiation == id else { return }
-                    self.stop("无法继续采集所选画面，请重新选择来源", notify: true)
+                    self.stop("无法继续采集所选画面，请重新选择来源", notify: .ended)
                 }
                 try await stream.start(filter: filter, offer: offer)
                 if self.negotiation == id, source != self.selected { self.changeFilter() }
             } catch {
                 guard self.negotiation == id else { return }
-                self.stop(error.localizedDescription, notify: true)
+                self.stop(error.localizedDescription, notify: .ended)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
             guard let self, self.negotiation == id, !self.active else { return }
-            self.stop("视频连接超时，请确认两端在同一局域网", notify: true)
+            self.stop("视频连接超时，请确认两端在同一局域网", notify: connectionFailure)
         }
     }
 
-    func stop(_ reason: String = "串流已结束", notify: Bool = false) {
+    func stop(_ reason: String = "串流已结束", notify remoteStatus: Wire.ScreenStatus? = nil) {
         let wasStreaming = negotiation != nil
         negotiation = nil
         installedSource = nil
-        cancelAppFollow()
         pointerLanding = nil
         windowCheck = nil
         filterChange?.cancel()
@@ -200,7 +212,7 @@ final class ScreenBroadcast: ObservableObject {
         active = false
         status = reason
         if wasStreaming { onControlInvalidated?() }
-        if notify { report(reason, terminal: true) }
+        if let remoteStatus { report(reason, kind: remoteStatus) }
     }
 
     var pointerBounds: CGRect? {
@@ -217,11 +229,6 @@ final class ScreenBroadcast: ObservableObject {
 
     var selectionBounds: CGRect? {
         pointerBounds ?? session?.viewportGeometry?.screenBounds
-    }
-
-    func cancelAppFollow() {
-        appFollow?.cancel()
-        appFollow = nil
     }
 
     private static func desktopDisplays() -> [(id: CGDirectDisplayID, name: String, bounds: CGRect)] {
@@ -248,43 +255,6 @@ final class ScreenBroadcast: ObservableObject {
         pointerLanding = (nil, CGPoint(x: next.bounds.midX, y: next.bounds.midY))
         selected = next.id == CGMainDisplayID() ? .mainDisplay : .display(next.id)
         return nil
-    }
-
-    func followAppSwitch(from previousPID: pid_t) {
-        cancelAppFollow()
-        guard followsAppDisplay, active, installedSource == selected, !selected.isWindow else { return }
-        let displays = Self.desktopDisplays()
-        guard displays.count > 1 else { return }
-        let current: CGDirectDisplayID
-        if case .display(let id) = selected { current = id } else { current = CGMainDisplayID() }
-        appFollow = Task { @MainActor [weak self] in
-            var previous: (pid: pid_t, bounds: CGRect)?
-            for _ in 0..<10 {
-                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
-                guard let self, self.active, self.followsAppDisplay, !self.selected.isWindow else { return }
-                let front = DesktopInput.frontWindow(after: previousPID)
-                defer { previous = front }
-                guard let front, previous?.pid == front.pid, previous?.bounds == front.bounds else { continue }
-                var bestID = current
-                var bestArea: CGFloat = 0
-                var landing: CGRect = .null
-                for display in displays {
-                    let id = display.id
-                    let overlap = display.bounds.intersection(front.bounds)
-                    guard !overlap.isEmpty else { continue }
-                    let area = overlap.width * overlap.height
-                    if area > bestArea || (area == bestArea && id == current) {
-                        bestID = id
-                        bestArea = area
-                        landing = overlap
-                    }
-                }
-                guard bestID != current else { return }
-                self.pointerLanding = (front.pid, CGPoint(x: landing.midX, y: landing.midY))
-                self.selected = bestID == CGMainDisplayID() ? .mainDisplay : .display(bestID)
-                return
-            }
-        }
     }
 
     private func changeFilter() {
@@ -329,7 +299,7 @@ final class ScreenBroadcast: ObservableObject {
                 return
             } catch {
                 guard self.negotiation == id, !Task.isCancelled else { return }
-                self.stop("所选画面不可用，请重新选择来源", notify: true)
+                self.stop("所选画面不可用，请重新选择来源", notify: .ended)
             }
         }
     }
@@ -443,8 +413,8 @@ final class ScreenBroadcast: ObservableObject {
         send?(Wire.screenViewport, packet)
     }
 
-    private func report(_ message: String, terminal: Bool = false) {
-        send?(Wire.screenStatus, Data([terminal ? 1 : 0]) + Data(message.utf8))
+    private func report(_ message: String, kind: Wire.ScreenStatus = .info) {
+        send?(Wire.screenStatus, Data([kind.rawValue]) + Data(message.utf8))
     }
 
     private static func shareableContent() async throws -> SCShareableContent {

@@ -39,31 +39,31 @@ func icon(size: Int) -> NSBitmapImageRep {
 
     let tile = rounded(6, 6, 96, 96, 22)
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -1.2), blur: 2.3, color: color(0x101d19, alpha: 0.5))
-    fill(context, tile, color(0x142823))
+    context.setShadow(offset: CGSize(width: 0, height: -1.2), blur: 2.3, color: color(0x3b3432, alpha: 0.5))
+    fill(context, tile, color(0x8b837d))
     context.restoreGState()
-    gradient(context, tile, 0x365f50, 0x101f1e, from: CGPoint(x: 16, y: 9), to: CGPoint(x: 90, y: 97))
-    context.setStrokeColor(color(0xa3dac0, alpha: 0.24))
+    gradient(context, tile, 0xc7c3ba, 0x8b837d, from: CGPoint(x: 16, y: 9), to: CGPoint(x: 90, y: 97))
+    context.setStrokeColor(color(0xf1eee7, alpha: 0.45))
     context.setLineWidth(0.65)
     context.addPath(rounded(6.5, 6.5, 95, 95, 21.5))
     context.strokePath()
 
     let shell = rounded(31, 24, 46, 60, 10)
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -2), blur: 4, color: color(0x081812, alpha: 0.6))
-    fill(context, shell, color(0xe8e6db))
+    context.setShadow(offset: CGSize(width: 0, height: -2), blur: 4, color: color(0x3b3432, alpha: 0.6))
+    fill(context, shell, color(0xe7e4dc))
     context.restoreGState()
-    gradient(context, shell, 0xfffaf0, 0xd3ddcd, from: CGPoint(x: 33, y: 24), to: CGPoint(x: 71, y: 85))
+    gradient(context, shell, 0xf2f0e9, 0xc5c0b6, from: CGPoint(x: 33, y: 24), to: CGPoint(x: 71, y: 85))
 
-    fill(context, rounded(35, 29, 38, 32, 5), color(0x162b27))
+    fill(context, rounded(35, 29, 38, 32, 5), color(0x262223))
     for (center, height) in [(44.5, 7.0), (49.25, 13), (54, 18), (58.75, 12), (63.5, 6)] {
-        fill(context, rounded(center - 1.3, 45 - height / 2, 2.6, height, 1.3), color(0xaceccb))
+        fill(context, rounded(center - 1.3, 45 - height / 2, 2.6, height, 1.3), color(0x0a84ff))
     }
 
-    fill(context, rounded(38, 70, 13, 4, 2), color(0x274237))
-    fill(context, rounded(42.5, 65.5, 4, 13, 2), color(0x274237))
-    for (x, y, paint): (CGFloat, CGFloat, UInt32) in [(66, 67, 0x688878), (61, 72, 0x688878),
-                                                      (71, 72, 0x274237), (66, 77, 0x688878)] {
+    fill(context, rounded(38, 70, 13, 4, 2), color(0x444140))
+    fill(context, rounded(42.5, 65.5, 4, 13, 2), color(0x444140))
+    for (x, y, paint): (CGFloat, CGFloat, UInt32) in [(66, 67, 0x0a84ff), (61, 72, 0x0a84ff),
+                                                      (71, 72, 0x0a84ff), (66, 77, 0x0a84ff)] {
         fill(context, CGPath(ellipseIn: CGRect(x: x - 1.7, y: y - 1.7, width: 3.4, height: 3.4),
                             transform: nil), color(paint))
     }

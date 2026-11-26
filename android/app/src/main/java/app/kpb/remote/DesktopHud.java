@@ -83,12 +83,12 @@ final class DesktopHud extends FrameLayout {
         actionBadge.setGravity(Gravity.CENTER_VERTICAL);
         int pad = RemoteStyle.dp(context, 9);
         actionBadge.setPadding(pad, 0, pad, 0);
-        actionBadge.setBackground(RemoteStyle.round(context, 0xF11B2B27, 10, 0xFF3C5650));
+        actionBadge.setBackground(RemoteStyle.round(context, 0xF12C2C2E, 10, 0xFF48484A));
         actionBadge.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         actionTitle = text(context, 13, RemoteStyle.INK, "sans-serif-medium");
         actionTitle.setMaxWidth(RemoteStyle.dp(context, 186));
         actionBadge.addView(actionTitle, new LinearLayout.LayoutParams(-2, -2));
-        actionKeys = text(context, 11, RemoteStyle.MINT, "sans-serif-medium");
+        actionKeys = text(context, 11, RemoteStyle.ACCENT_TEXT, "sans-serif-medium");
         actionKeys.setMaxWidth(RemoteStyle.dp(context, 108));
         actionKeys.setPadding(pad, 0, 0, 0);
         actionBadge.addView(actionKeys, new LinearLayout.LayoutParams(-2, -2));
@@ -104,7 +104,7 @@ final class DesktopHud extends FrameLayout {
         recordingMic.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         recordingMic.setContentDescription("录音中");
         recordingMic.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        recordingMic.setBackground(RemoteStyle.round(context, RemoteStyle.MINT, 12, 0));
+        recordingMic.setBackground(RemoteStyle.round(context, RemoteStyle.ACCENT, 12, 0));
         LayoutParams mic = new LayoutParams(recordingSize, recordingSize, Gravity.TOP | Gravity.END);
         mic.setMarginEnd(edgeInset);
         addView(recordingMic, mic);

@@ -62,15 +62,37 @@ final class BridgeClient {
     static final int KEY_GUIDE = 1;
     static final int STREAM_CONTROLS = 2;
     static final int START_MENU_CONFIGURATION = 3;
+    static final int EQUAL_KEY_SETUP = 4;
+    static final int VOICE_TAP_CONFIGURATION = 5;
     private static final int MAX_FRAME = 64 * 1024;
     private static final byte[] MAGIC = "KPB1".getBytes(StandardCharsets.US_ASCII);
+
+    enum ScreenStatus {
+        INFO, ENDED, DETAIL_FAILED;
+
+        static ScreenStatus fromWire(byte value) {
+            return switch (value) {
+                case 0 -> INFO;
+                case 2 -> DETAIL_FAILED;
+                default -> ENDED;
+            };
+        }
+
+        boolean appliesTo(boolean requestedDetail) {
+            return this != DETAIL_FAILED || requestedDetail;
+        }
+
+        boolean shouldRetryInCompatibilityMode(boolean presentedFrame) {
+            return this == DETAIL_FAILED && !presentedFrame;
+        }
+    }
 
     interface Listener {
         void configured(BridgeClient source, int voiceKey);
         void status(BridgeClient source, int kind, String message);
         void actionFeedback(BridgeClient source, int phase, String title, String keys);
         void screenAnswer(BridgeClient source, String sdp);
-        void screenStatus(BridgeClient source, boolean ended, String message);
+        void screenStatus(BridgeClient source, ScreenStatus status, String message);
         void deviceAction(BridgeClient source, int action, String details);
         void screenViewport(BridgeClient source, byte[] message);
         void closed(BridgeClient source, String message);
@@ -169,7 +191,8 @@ final class BridgeClient {
                 } else if (message[0] == SCREEN_ANSWER && message.length >= 2) {
                     listener.screenAnswer(this, new String(message, 1, message.length - 1, StandardCharsets.UTF_8));
                 } else if (message[0] == SCREEN_STATUS && message.length >= 2) {
-                    listener.screenStatus(this, message[1] != 0, new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
+                    listener.screenStatus(this, ScreenStatus.fromWire(message[1]),
+                            new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
                 } else if (message[0] == DEVICE_ACTION && message.length >= 2) {
                     listener.deviceAction(this, Byte.toUnsignedInt(message[1]),
                             new String(message, 2, message.length - 2, StandardCharsets.UTF_8));
@@ -241,12 +264,6 @@ final class BridgeClient {
     }
 
     static byte[] parseCode(String code) {
-        String normalized = code.replaceAll("[\\s-]", "");
-        if (!normalized.matches("[0-9a-fA-F]{32}")) return null;
-        byte[] secret = new byte[16];
-        for (int index = 0; index < secret.length; index++) {
-            secret[index] = (byte) Integer.parseInt(normalized.substring(index * 2, index * 2 + 2), 16);
-        }
-        return secret;
+        return PairingCredential.parse(code);
     }
 }

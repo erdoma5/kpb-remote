@@ -9,9 +9,9 @@
     html, body, #stage { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     html { color-scheme: light dark; }
     body {
-      --studio: #e6ede5;
-      --light: #f6f8f1;
-      --dots: rgba(54, 86, 67, .19);
+      --studio: #e9e9ee;
+      --light: #f7f7f9;
+      --dots: rgba(95, 95, 105, .16);
       background:
         radial-gradient(circle, var(--dots) .75px, transparent .95px) 0 0 / 17px 17px,
         radial-gradient(ellipse at 50% 40%, var(--light), var(--studio) 78%);
@@ -19,7 +19,7 @@
     canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
     canvas:active { cursor: grabbing; }
     @media (prefers-color-scheme: dark) {
-      body { --studio: #1d2a27; --light: #33463e; --dots: rgba(191, 227, 209, .17); }
+      body { --studio: #1d1d20; --light: #343438; --dots: rgba(210, 210, 220, .15); }
     }
   </style>
   <script defer src="three-vendor.js"></script>

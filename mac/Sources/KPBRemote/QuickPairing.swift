@@ -4,7 +4,7 @@ import Foundation
 import Network
 
 // Commit to the controller's full ephemeral share before revealing the Mac's share.
-// The owner compares the second sequence on both screens before either side trusts the pairing.
+// A correct button sequence proves possession of the shared key and completes pairing automatically.
 final class QuickPairing: ObservableObject {
     static let serviceType = "_kpbremote._tcp"
     static let port: UInt16 = 38388
@@ -150,7 +150,7 @@ final class QuickPairing: ObservableObject {
                 }
                 self.sequence = []
                 self.verification = self.confirmation
-                self.status = "对照掌机上的校验序列，两边一致后确认。"
+                self.status = "按键正确，正在自动完成配对…"
             }
         } catch {
             fail("掌机校验失败，请重试")

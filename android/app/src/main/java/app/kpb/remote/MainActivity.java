@@ -3,7 +3,9 @@ package app.kpb.remote;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -32,29 +34,23 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity implements BridgeClient.Listener {
     // Wire IDs, in the same order as KPBKey on macOS. Power is handled by Android.
     private static final String[] KEY_NAMES = { "", "↑", "↓", "←", "→", "A", "B", "X", "Y", "L1", "R1",
             "L2", "R2", "START", "SELECT", "AYA", "自定义 1", "自定义 2", "=", "音量−", "音量＋" };
-    private static final int DEFAULT_VOICE_KEY = 10;
     private static final int START_KEY = 13;
     private static final int SELECT_KEY = 14;
-    private static final long R1_HOLD_MILLIS = 200;
     private static final int AUDIO_PERMISSION = 51;
-    private final Map<String, Integer> pressed = new HashMap<>();
-    private final Set<Integer> heldKeys = new HashSet<>();
-    private final Set<String> axesAwaitingRelease = new HashSet<>();
+    private final RemoteInputController input = new RemoteInputController();
     private final Handler inputHandler = new Handler(Looper.getMainLooper());
     private final Runnable refreshHeldKeys = this::sendHeldKeys;
+    private final Runnable confirmVoiceHold = () -> {
+        if (input.confirmVoiceHold(SystemClock.uptimeMillis()) && canStartVoice()) beginVoiceHold();
+    };
     private final Runnable reconnect = this::connectRemembered;
-    private final Runnable beginR1Hold = this::recognizeR1Hold;
     private final PadNavigation homeNavigation = new PadNavigation(this::moveHomeFocus, this::homeFaceAction);
     private SharedPreferences preferences;
     private FrameLayout viewport;
@@ -79,19 +75,17 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     private ScreenReceiver screenReceiver;
     private int previousUiVisibility;
     private MicrophoneCapture capture;
-    private boolean r1Pending;
-    private long r1DownAt;
+    private MicrophoneCapture heldCapture;
     private boolean waitingForMac;
-    private int capturingKey;
-    private int voiceKey = DEFAULT_VOICE_KEY;
+    private int voiceKey = RemoteInputController.DEFAULT_VOICE_KEY;
     private String startMenuPress;
     private boolean startOpensMenu;
-    private PadDialog devicePanel;
-    private PadDialog pairingDialog;
+    private GamepadDialog devicePanel;
+    private QuickPairingController quickPairing;
     private MacDiscovery discovery;
     private String reconnectAddress, reconnectMacID;
     private byte[] reconnectCredential;
-    private int reconnectAttempts;
+    private final ReconnectPolicy reconnectPolicy = new ReconnectPolicy();
     private boolean autoConnectAttempted;
     private boolean wantsDesktop;
     private boolean resumed;
@@ -106,7 +100,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         form = new ScrollView(this);
         form.setFillViewport(true);
         form.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF182A28, 0xFF101719, 0xFF131D20}));
+                new int[]{0xFF2C2C2E, 0xFF1C1C1E, 0xFF232325}));
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_VERTICAL);
@@ -132,7 +126,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(34), dp(34));
         logoParams.setMarginEnd(dp(10));
         identity.addView(logo, logoParams);
-        TextView brand = label(identity, "KPB Remote", 14, RemoteStyle.MINT, "sans-serif-medium");
+        TextView brand = label(identity, "KPB Remote", 14, RemoteStyle.ACCENT_TEXT, "sans-serif-medium");
         brand.setLetterSpacing(.045f);
         homeTitle = label(intro, "连接 Mac", 32, RemoteStyle.INK, "sans-serif-medium");
         homeTitle.setPadding(0, dp(12), 0, dp(10));
@@ -173,6 +167,22 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
             }
             @Override public void afterTextChanged(Editable value) { }
         });
+        quickPairing = new QuickPairingController(this, this::mappedKey, this::reportRemoteAxes,
+                new QuickPairingController.Listener() {
+                    @Override public void paired(MacDiscovery.Mac mac, byte[] credential) {
+                        String hex = PairingCredential.hex(credential);
+                        host.setText(mac.address);
+                        code.setText(hex);
+                        preferences.edit().putString("host", mac.address).putString("code", hex)
+                                .putString("macName", mac.name).putString("macID", mac.id).apply();
+                        manualFields.setVisibility(View.GONE);
+                        startConnection(mac.address, credential, mac.id);
+                    }
+
+                    @Override public void failed(String message) {
+                        connectionStatus.setText(message);
+                    }
+                });
         updateControls();
     }
 
@@ -200,7 +210,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
 
     @Override protected void onStop() {
         inputHandler.removeCallbacks(reconnect);
-        if (pairingDialog != null) pairingDialog.dismiss();
+        if (quickPairing != null) quickPairing.dismiss();
         if (discovery != null) discovery.stop();
         discovery = null;
         super.onStop();
@@ -236,14 +246,9 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         screenReceiver = new ScreenReceiver(streamViewport, bridge, allowDetail, (source, ended, message) -> {
             if (source != screenReceiver) return;
             if (ended) {
-                if (source.requestedDetail() && !streamViewport.hasPresentedFrame() && wantsDesktop && resumed &&
-                        bridge != null && bridge.isReady()) {
-                    closeScreen(true, null);
-                    openScreen(false);
-                    return;
-                }
-                wantsDesktop = false;
-                closeScreen(true, message);
+                BridgeClient.ScreenStatus status = source.requestedDetail()
+                        ? BridgeClient.ScreenStatus.DETAIL_FAILED : BridgeClient.ScreenStatus.ENDED;
+                handleScreenEnd(status, true, message);
             } else if (source.canControl()) {
                 clearStreamLoading();
                 streamViewport.setReconnecting(false);
@@ -262,8 +267,23 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         screenReceiver.start(this);
     }
 
+    private void handleScreenEnd(BridgeClient.ScreenStatus status, boolean notifyMac, String message) {
+        // A delayed failure from the detailed stream can arrive during the compatibility attempt.
+        if (!status.appliesTo(screenReceiver.requestedDetail())) return;
+        if (status.shouldRetryInCompatibilityMode(streamViewport.hasPresentedFrame()) && wantsDesktop && resumed &&
+                bridge != null && bridge.isReady()) {
+            stopReceiver(notifyMac);
+            videoPane.removeView(streamViewport);
+            streamViewport = null;
+            openScreen(false);
+            return;
+        }
+        wantsDesktop = false;
+        closeScreen(notifyMac, message);
+    }
+
     private void openScreenWhenReady() {
-        if (wantsDesktop && resumed && hasWindowFocus() && devicePanel == null && pairingDialog == null) openScreen();
+        if (wantsDesktop && resumed && hasWindowFocus() && devicePanel == null && !quickPairing.isShowing()) openScreen();
     }
 
     private void showStreamLoading(String message) {
@@ -327,14 +347,14 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     @Override
-    public void screenStatus(BridgeClient source, boolean ended, String message) {
+    public void screenStatus(BridgeClient source, BridgeClient.ScreenStatus status, String message) {
         runOnUiThread(() -> {
             if (source != bridge || screenReceiver == null) return;
-            if (ended) {
-                wantsDesktop = false;
-                closeScreen(false, message);
+            if (status != BridgeClient.ScreenStatus.INFO) {
+                handleScreenEnd(status, false, message);
+            } else if (streamLoading != null) {
+                streamLoading.setText(message);
             }
-            else if (streamLoading != null) streamLoading.setText(message);
         });
     }
 
@@ -358,9 +378,23 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
                 if (!startOpensMenu) startMenuPress = null;
                 return;
             }
+            if (action == BridgeClient.VOICE_TAP_CONFIGURATION) {
+                input.setVoiceTapEnabled(details.equals("1"));
+                return;
+            }
             if (!hasWindowFocus() || isFinishing() || devicePanel != null) return;
+            if (action == BridgeClient.EQUAL_KEY_SETUP) {
+                try {
+                    Intent intent = new Intent().setClassName("com.ayaneo.home", "com.ayaneo.settings.ui.global.SettingMainActivity");
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (ActivityNotFoundException error) {
+                    eventStatus.setText("未找到掌机自定义按键设置");
+                }
+                return;
+            }
             if (action == BridgeClient.KEY_GUIDE) {
-                PadDialog panel = new PadDialog();
+                GamepadDialog panel = newDialog();
                 panel.setTitle("键位提示");
                 panel.setMessage(details);
                 panel.setButton(AlertDialog.BUTTON_POSITIVE, "完成", (DialogInterface.OnClickListener) null);
@@ -390,7 +424,11 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         }, false);
     }
 
-    private void showDevicePanel(PadDialog panel) {
+    private GamepadDialog newDialog() {
+        return new GamepadDialog(this, this::mappedKey, this::reportRemoteAxes);
+    }
+
+    private void showDevicePanel(GamepadDialog panel) {
         devicePanel = panel;
         panel.setOnDismissListener(dialog -> {
             if (devicePanel == panel) devicePanel = null;
@@ -400,7 +438,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     private void showChoices(String title, String[] choices, IntConsumer choose, boolean cancelButton) {
-        PadDialog panel = new PadDialog();
+        GamepadDialog panel = newDialog();
         panel.setTitle(title);
         ScrollView scroll = new ScrollView(this);
         LinearLayout rows = new LinearLayout(this);
@@ -455,7 +493,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         reconnectAddress = address;
         reconnectCredential = secret;
         reconnectMacID = macID;
-        reconnectAttempts = 0;
+        reconnectPolicy.reset();
         InputMethodManager keyboard = getSystemService(InputMethodManager.class);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
         String macName = preferences.getString("macName", "");
@@ -477,7 +515,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     private void connectRemembered() {
         if (reconnectCredential == null || bridge != null) return;
         String currentAddress = discoveredAddress();
-        if (currentAddress == null || reconnectAttempts == 1) currentAddress = reconnectAddress;
+        if (currentAddress == null || reconnectPolicy.attempts() == 1) currentAddress = reconnectAddress;
         bridge = new BridgeClient(this);
         bridge.connect(currentAddress, reconnectCredential);
     }
@@ -495,123 +533,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     private void pair(MacDiscovery.Mac mac) {
-        if (pairingDialog != null || bridge != null) return;
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(12), dp(20), 0);
-        TextView hint = new TextView(this);
-        hint.setText("正在连接，请先在 Mac 上点「配对掌机」…");
-        hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(hint);
-        TextView progress = new TextView(this);
-        progress.setTextSize(23);
-        progress.setGravity(Gravity.CENTER);
-        progress.setPadding(0, dp(16), 0, dp(12));
-        content.addView(progress, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout keypad = new LinearLayout(this);
-        content.addView(keypad);
-        keypad.setVisibility(View.GONE);
-
-        PadDialog dialog = new PadDialog();
-        dialog.setTitle(mac.name);
-        dialog.setView(content);
-        dialog.setButton(AlertDialog.BUTTON_NEGATIVE, "取消", (DialogInterface.OnClickListener) null);
-        dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "重输", (DialogInterface.OnClickListener) null);
-        pairingDialog = dialog;
-        StringBuilder sequence = new StringBuilder();
-        QuickPairingClient pairing = new QuickPairingClient(mac.address, new QuickPairingClient.Listener() {
-            @Override public void ready(boolean retry) {
-                runOnUiThread(() -> {
-                    if (pairingDialog != dialog) return;
-                    hint.setText(retry ? "序列不匹配。请重新输入 Mac 上的按键。"
-                            : "照着 Mac 上的提示按 A、B、X、Y。方向键向下可重输或取消。");
-                    sequence.setLength(0);
-                    progress.setText(dots(QuickPairingClient.CODE_LENGTH));
-                    keypad.setVisibility(View.VISIBLE);
-                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
-                    keypad.getChildAt(0).requestFocus();
-                });
-            }
-
-            @Override public void verifying(String verification) {
-                runOnUiThread(() -> {
-                    if (pairingDialog != dialog) return;
-                    hint.setText("请对照 Mac 上的校验序列，一致后在 Mac 上确认。");
-                    progress.setText(spaced(verification));
-                });
-            }
-
-            @Override public void completed(byte[] credential) {
-                runOnUiThread(() -> {
-                    if (pairingDialog != dialog) return;
-                    StringBuilder hex = new StringBuilder(32);
-                    for (byte value : credential) {
-                        hex.append(Character.forDigit((value >> 4) & 15, 16));
-                        hex.append(Character.forDigit(value & 15, 16));
-                    }
-                    host.setText(mac.address);
-                    code.setText(hex.toString());
-                    preferences.edit().putString("host", mac.address).putString("code", hex.toString())
-                            .putString("macName", mac.name).putString("macID", mac.id).apply();
-                    manualFields.setVisibility(View.GONE);
-                    dialog.dismiss();
-                    startConnection(mac.address, credential, mac.id);
-                });
-            }
-
-            @Override public void failed(String message) {
-                runOnUiThread(() -> {
-                    if (pairingDialog != dialog) return;
-                    dialog.dismiss();
-                    connectionStatus.setText(message);
-                });
-            }
-        });
-        java.util.function.IntConsumer enter = index -> {
-            if (!keypad.isShown()) return;
-            sequence.append(QuickPairingClient.BUTTONS.charAt(index));
-            int remaining = QuickPairingClient.CODE_LENGTH - sequence.length();
-            progress.setText(spaced(sequence.toString()) + (remaining > 0 ? " " + dots(remaining) : ""));
-            if (remaining == 0) {
-                keypad.setVisibility(View.GONE);
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
-                pairing.submit(sequence.toString());
-            }
-        };
-        for (int i = 0; i < QuickPairingClient.BUTTONS.length(); i++) {
-            int index = i;
-            Button key = new Button(this);
-            key.setText(String.valueOf(QuickPairingClient.BUTTONS.charAt(i)));
-            styleButton(key, false);
-            key.setOnClickListener(view -> enter.accept(index));
-            keypad.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        dialog.codeRow = keypad;
-        dialog.enterCode = enter;
-        dialog.setOnDismissListener(ignored -> {
-            if (pairingDialog == dialog) pairingDialog = null;
-            pairing.cancel();
-        });
-        dialog.show();
-        Button reset = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        reset.setEnabled(false);
-        reset.setOnClickListener(view -> {
-            sequence.setLength(0);
-            progress.setText(dots(QuickPairingClient.CODE_LENGTH));
-            if (keypad.isShown()) keypad.getChildAt(0).requestFocus();
-        });
-        pairing.start();
-    }
-
-    private static String dots(int count) {
-        StringBuilder result = new StringBuilder();
-        for (int i = 0; i < count; i++) result.append(i == 0 ? "·" : " ·");
-        return result.toString();
-    }
-
-    private static String spaced(String code) {
-        return String.join(" ", code.split(""));
+        if (bridge == null) quickPairing.pair(mac);
     }
 
     @Override
@@ -620,13 +542,14 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
             if (source != bridge || key <= 0 || key >= KEY_NAMES.length) return;
             if (voiceKey != key) stopCapture();
             voiceKey = key;
+            input.setVoiceKey(key);
             String resolved = discoveredAddress();
             if (resolved != null && resolved.equals(source.connectedAddress())) {
                 reconnectAddress = resolved;
                 host.setText(resolved);
                 preferences.edit().putString("host", resolved).apply();
             }
-            reconnectAttempts = 0;
+            reconnectPolicy.reset();
             connectionStatus.setText("已连接到 Mac");
             updateControls();
             openScreenWhenReady();
@@ -669,7 +592,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     public void closed(BridgeClient source, String message) {
         runOnUiThread(() -> {
             if (source != bridge) return;
-            boolean canRetry = reconnectCredential != null && reconnectAttempts < 3;
+            boolean canRetry = reconnectPolicy.canRetry(reconnectCredential != null);
             boolean keepFrame = canRetry && resumed && wantsDesktop && videoPane != null &&
                     (reconnectFrame != null || (streamViewport != null && streamViewport.hasPresentedFrame()));
             closeConnection(keepFrame);
@@ -677,8 +600,8 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
                 disconnect();
                 connectionStatus.setText(message);
             } else {
-                long delay = 900L * ++reconnectAttempts;
-                connectionStatus.setText("正在重新连接 Mac… " + reconnectAttempts + "/3");
+                long delay = reconnectPolicy.nextDelayMillis();
+                connectionStatus.setText("正在重新连接 Mac… " + reconnectPolicy.attempts() + "/" + ReconnectPolicy.MAX_ATTEMPTS);
                 if (discovery != null) inputHandler.postDelayed(reconnect, delay);
             }
         });
@@ -692,8 +615,8 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         }
         int key = mappedKey(event);
         int menuKey = code == KeyEvent.KEYCODE_DPAD_CENTER ? PadNavigation.A : key;
-        PadDialog panel = activePanel();
-        if (panel != null && hasWindowFocus() && panel.navigation.key(event, menuKey)) return true;
+        GamepadDialog panel = activePanel();
+        if (panel != null && hasWindowFocus() && panel.navigateKey(event, menuKey)) return true;
         if (videoPane == null && hasWindowFocus()
                 && !(getCurrentFocus() instanceof EditText && (menuKey == 3 || menuKey == 4))
                 && homeNavigation.key(event, menuKey)) return true;
@@ -704,27 +627,27 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
                 if (!event.isCanceled() && videoPane != null && hasWindowFocus()) showSessionMenu("START");
                 return true;
             }
-            if (release(token, event.isCanceled(), event.getEventTime())) return true;
+            if (release(token, event.isCanceled())) return true;
             return super.dispatchKeyEvent(event);
         }
         if (event.getAction() != KeyEvent.ACTION_DOWN || preferences == null) return super.dispatchKeyEvent(event);
-        if (key == 0 || key == 15 || key == 18 || key == 19 || key == 20) return super.dispatchKeyEvent(event);
-        if (key == START_KEY && startOpensMenu && !heldKeys.contains(SELECT_KEY) && videoPane != null && hasWindowFocus()) {
+        if (key == 0 || key == 15 || key == 19 || key == 20) return super.dispatchKeyEvent(event);
+        if (key == START_KEY && key != voiceKey && startOpensMenu && !input.isHeld(SELECT_KEY) && videoPane != null && hasWindowFocus()) {
             if (event.getRepeatCount() == 0) startMenuPress = token;
             return true;
         }
         if (!(key == voiceKey ? canStartVoice() : canControlPlayback())) return super.dispatchKeyEvent(event);
-        if (event.getRepeatCount() == 0) press(token, key, event.getEventTime());
+        if (event.getRepeatCount() == 0) press(token, key);
         return true;
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (!PadNavigation.isStickMotion(event)) return super.dispatchGenericMotionEvent(event);
-        PadDialog panel = activePanel();
+        GamepadDialog panel = activePanel();
         if (panel != null && hasWindowFocus()) {
             reportRemoteAxes(event, false);
-            panel.navigation.motion(event);
+            panel.navigateMotion(event);
             return true;
         }
         if (videoPane == null && hasWindowFocus()) {
@@ -761,58 +684,54 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
 
     private void axis(String source, int key, float value, boolean canControl) {
         String token = source + key;
-        if (value < 0.3f) {
-            axesAwaitingRelease.remove(token);
-            release(token, false, SystemClock.uptimeMillis());
-        } else if (value > 0.6f) {
-            if (!canControl) axesAwaitingRelease.add(token);
-            else if (!axesAwaitingRelease.contains(token)) press(token, key, SystemClock.uptimeMillis());
-        }
+        RemoteInputController.AxisAction action = input.axis(token, key, value, canControl);
+        if (action == RemoteInputController.AxisAction.PRESS) press(token, key);
+        else if (action == RemoteInputController.AxisAction.RELEASE) release(token, false);
     }
 
-    private void press(String token, int key, long time) {
-        if (bridge == null || !bridge.isReady() || pressed.containsKey(token)) return;
+    private void press(String token, int key) {
+        if (bridge == null || !bridge.isReady()) return;
         if (!(key == voiceKey ? canStartVoice() : canControlPlayback())) return;
-        boolean alreadyPressed = pressed.containsValue(key);
-        pressed.put(token, key);
-        if (alreadyPressed) return;
-        if (key == voiceKey) {
-            if (key == DEFAULT_VOICE_KEY && token.startsWith("key:")) {
-                r1DownAt = time;
-                r1Pending = true;
-                bridge.send(BridgeClient.VOICE_KEY_DOWN, (byte) key);
-                inputHandler.postAtTime(beginR1Hold, time + R1_HOLD_MILLIS);
-            } else {
-                startCapture(key);
-            }
-        } else {
-            heldKeys.add(key);
+        long downAt = SystemClock.uptimeMillis();
+        RemoteInputController.Press action = input.press(token, key, downAt);
+        if (action == RemoteInputController.Press.VOICE_NOW) {
+            beginVoiceHold();
+        } else if (action == RemoteInputController.Press.VOICE_PENDING) {
+            bridge.send(BridgeClient.VOICE_KEY_DOWN, (byte) key);
+            inputHandler.postAtTime(confirmVoiceHold, downAt + RemoteInputController.VOICE_HOLD_MILLIS);
+            if (capture == null && !waitingForMac && hasMicrophonePermission()) startCapture(key, false);
+        } else if (action == RemoteInputController.Press.HELD_KEY) {
             sendHeldKeys();
             bridge.send(BridgeClient.KEY_TAP, (byte) key);
         }
     }
 
-    private void recognizeR1Hold() {
-        if (!r1Pending) return;
-        r1Pending = false;
-        if (voiceKey == DEFAULT_VOICE_KEY && pressed.containsValue(voiceKey) && canStartVoice()) startCapture(voiceKey);
+    private boolean hasMicrophonePermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startCapture(int key) {
-        if (capture != null || waitingForMac) {
+    private void beginVoiceHold() {
+        if (heldCapture == null && (capture != null || waitingForMac)) {
             eventStatus.setText("正在结束上一段语音，请松开后再按");
             return;
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasMicrophonePermission()) {
             askMicrophonePermission();
-            eventStatus.setText("请授权麦克风，授权后重新按住 " + KEY_NAMES[key]);
+            eventStatus.setText("请授权麦克风，授权后重新按住 " + KEY_NAMES[voiceKey]);
             return;
         }
-        capturingKey = key;
         waitingForMac = true;
-        capture = new MicrophoneCapture(bridge, key, (began, error) -> runOnUiThread(() -> {
+        eventStatus.setText("按住收音中 · " + KEY_NAMES[voiceKey]);
+        if (streamViewport != null) streamViewport.setVoiceState(DesktopHud.VoiceState.RECORDING);
+        if (heldCapture == null) startCapture(voiceKey, true);
+        else heldCapture.commit();
+        updateControls();
+    }
+
+    private void startCapture(int key, boolean committed) {
+        capture = new MicrophoneCapture(bridge::send, key, committed, (began, error) -> runOnUiThread(() -> {
+            if (heldCapture == capture) heldCapture = null;
             capture = null;
-            capturingKey = 0;
             if (!began || error != null) {
                 waitingForMac = false;
                 if (streamViewport != null) streamViewport.setVoiceState(DesktopHud.VoiceState.IDLE);
@@ -823,31 +742,35 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
             }
             updateControls();
         }));
-        eventStatus.setText("按住收音中 · " + KEY_NAMES[key]);
-        if (streamViewport != null) streamViewport.setVoiceState(DesktopHud.VoiceState.RECORDING);
+        heldCapture = capture;
         capture.start();
-        updateControls();
     }
 
-    private boolean release(String token, boolean cancelled, long time) {
-        Integer key = pressed.remove(token);
-        if (key == null) return false;
-        if (!pressed.containsValue(key)) {
-            if (key == DEFAULT_VOICE_KEY && r1Pending) {
-                r1Pending = false;
-                inputHandler.removeCallbacks(beginR1Hold);
-                if (!cancelled && time >= r1DownAt && time - r1DownAt < R1_HOLD_MILLIS && canStartVoice()) {
-                    bridge.send(BridgeClient.VOICE_KEY_TAP, key.byteValue());
-                }
-            } else if (capture != null && key == capturingKey) {
-                capture.stop(cancelled);
-                if (streamViewport != null) streamViewport.setVoiceState(!cancelled && waitingForMac
+    private boolean release(String token, boolean cancelled) {
+        RemoteInputController.Release action = input.release(token, SystemClock.uptimeMillis());
+        if (action == null) return false;
+        if (!action.logicalRelease) return true;
+        int key = action.key;
+        if (action.endsVoice) {
+            inputHandler.removeCallbacks(confirmVoiceHold);
+            boolean canAct = !cancelled && canStartVoice();
+            if (action.voiceTap || !canAct) {
+                if (heldCapture != null) heldCapture.stop(true);
+                if (action.voiceTap && canAct) bridge.send(BridgeClient.VOICE_KEY_TAP, (byte) key);
+            } else if (heldCapture != null) {
+                // A release at the threshold may reach the UI before the hold callback.
+                if (!waitingForMac) beginVoiceHold();
+                heldCapture.stop(false);
+            }
+            if (heldCapture != null && streamViewport != null) {
+                streamViewport.setVoiceState(canAct && !action.voiceTap && waitingForMac
                         ? DesktopHud.VoiceState.TRANSCRIBING : DesktopHud.VoiceState.IDLE);
             }
-            if (heldKeys.remove(key)) {
-                if (!cancelled && bridge != null) bridge.send(BridgeClient.KEY_RELEASE, key.byteValue());
-                sendHeldKeys();
-            }
+            heldCapture = null;
+        }
+        if (action.heldChanged) {
+            if (!cancelled && bridge != null) bridge.send(BridgeClient.KEY_RELEASE, (byte) key);
+            sendHeldKeys();
         }
         return true;
     }
@@ -855,41 +778,16 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     private void sendHeldKeys() {
         inputHandler.removeCallbacks(refreshHeldKeys);
         if (bridge == null || !bridge.isReady()) return;
-        byte[] packet = new byte[1 + heldKeys.size()];
-        packet[0] = BridgeClient.HELD_KEYS;
-        int index = 1;
-        for (int key : heldKeys) packet[index++] = (byte) key;
+        byte[] packet = input.heldKeysPacket();
         // Renew the held state so the Mac can stop moving if the connection silently stalls.
-        if (bridge.send(packet) && !heldKeys.isEmpty()) inputHandler.postDelayed(refreshHeldKeys, 200);
-    }
-
-    private static int defaultKey(KeyEvent event) {
-        switch (event.getKeyCode()) {
-            case KeyEvent.KEYCODE_DPAD_UP: return 1;
-            case KeyEvent.KEYCODE_DPAD_DOWN: return 2;
-            case KeyEvent.KEYCODE_DPAD_LEFT: return 3;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: return 4;
-            case KeyEvent.KEYCODE_BUTTON_A: return 5;
-            case KeyEvent.KEYCODE_BUTTON_B: return 6;
-            case KeyEvent.KEYCODE_BUTTON_X: return 7;
-            case KeyEvent.KEYCODE_BUTTON_Y: return 8;
-            case KeyEvent.KEYCODE_BUTTON_L1: return 9;
-            case KeyEvent.KEYCODE_BUTTON_R1: return 10;
-            case KeyEvent.KEYCODE_BUTTON_L2: return 11;
-            case KeyEvent.KEYCODE_BUTTON_R2: return 12;
-            case KeyEvent.KEYCODE_BUTTON_START: return 13;
-            case KeyEvent.KEYCODE_BUTTON_SELECT: return 14;
-            case KeyEvent.KEYCODE_BUTTON_MODE: return 16;
-            case KeyEvent.KEYCODE_BACK: return event.isFromSource(InputDevice.SOURCE_GAMEPAD) ? 17 : 0;
-            case KeyEvent.KEYCODE_EQUALS: return event.isFromSource(InputDevice.SOURCE_GAMEPAD) ? 18 : 0;
-            default: return 0;
-        }
+        if (bridge.send(packet) && packet.length > 1) inputHandler.postDelayed(refreshHeldKeys, 200);
     }
 
     private int mappedKey(KeyEvent event) {
-        if (preferences == null) return defaultKey(event);
+        int defaultKey = HardwareKeyMap.defaultKey(event.getKeyCode(), event.getScanCode(), event.isFromSource(InputDevice.SOURCE_GAMEPAD));
+        if (preferences == null) return defaultKey;
         // Keep hardware overrides saved by earlier releases.
-        return preferences.getInt("key/" + event.getKeyCode() + "/" + event.getScanCode(), defaultKey(event));
+        return preferences.getInt("key/" + event.getKeyCode() + "/" + event.getScanCode(), defaultKey);
     }
 
     private void askMicrophonePermission() {
@@ -921,26 +819,21 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         else stopCapture();
         BridgeClient old = bridge;
         bridge = null;
+        input.setVoiceTapEnabled(false);
         if (!keepFrame && devicePanel != null) devicePanel.dismiss();
-        axesAwaitingRelease.clear();
         waitingForMac = false;
         if (old != null) old.close();
         updateControls();
     }
 
     private void stopCapture() {
+        inputHandler.removeCallbacks(confirmVoiceHold);
+        heldCapture = null;
         if (streamViewport != null) {
             streamViewport.setVoiceState(DesktopHud.VoiceState.IDLE);
             streamViewport.clearHeldFeedback();
         }
-        inputHandler.removeCallbacks(beginR1Hold);
-        r1Pending = false;
-        for (String token : pressed.keySet()) if (token.startsWith("axis:")) axesAwaitingRelease.add(token);
-        pressed.clear();
-        if (!heldKeys.isEmpty()) {
-            heldKeys.clear();
-            sendHeldKeys();
-        }
+        if (input.reset()) sendHeldKeys();
         startMenuPress = null;
         if (capture != null) capture.stop(true);
         else if (bridge != null) bridge.send(BridgeClient.VOICE_CANCEL);
@@ -1014,7 +907,9 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
 
     private View[] homeControls() { return new View[]{quickPair, manualOptions, host, code, connect, watch}; }
 
-    private PadDialog activePanel() { return pairingDialog != null ? pairingDialog : devicePanel; }
+    private GamepadDialog activePanel() {
+        return quickPairing != null && quickPairing.isShowing() ? quickPairing.dialog() : devicePanel;
+    }
 
     private void ensureHomeFocus() {
         if (videoPane != null || host == null || watch == null) return;
@@ -1054,84 +949,6 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
         };
     }
 
-    private final class PadDialog extends AlertDialog {
-        private final PadNavigation navigation = new PadNavigation(this::moveFocus, this::faceAction);
-        private final List<View> choices = new ArrayList<>();
-        private View initialFocus;
-        private LinearLayout codeRow;
-        private IntConsumer enterCode;
-
-        PadDialog() { super(MainActivity.this); }
-
-        @Override public void show() {
-            super.show();
-            for (int which : new int[]{BUTTON_POSITIVE, BUTTON_NEGATIVE, BUTTON_NEUTRAL}) {
-                Button button = getButton(which);
-                if (button != null) styleButton(button, false);
-            }
-            ensureFocus();
-        }
-
-        private void ensureFocus() {
-            if (PadNavigation.eligible(initialFocus)) initialFocus.requestFocus();
-            else if (PadNavigation.eligible(getButton(BUTTON_POSITIVE))) getButton(BUTTON_POSITIVE).requestFocus();
-            else if (PadNavigation.eligible(getButton(BUTTON_NEGATIVE))) getButton(BUTTON_NEGATIVE).requestFocus();
-        }
-
-        private void moveFocus(int direction) {
-            View current = getCurrentFocus();
-            if (!PadNavigation.eligible(current)) {
-                ensureFocus();
-                return;
-            }
-            if (!choices.isEmpty()) {
-                View[] options = choices.toArray(new View[choices.size() + 1]);
-                options[choices.size()] = getButton(BUTTON_NEGATIVE);
-                PadNavigation.moveAlong(options, current, direction);
-                return;
-            }
-            if (codeRow != null && codeRow.isShown()) {
-                if (current.getParent() == codeRow && direction == View.FOCUS_DOWN) {
-                    getButton(BUTTON_NEUTRAL).requestFocus();
-                    return;
-                }
-                if (current.getParent() != codeRow && direction == View.FOCUS_UP) {
-                    codeRow.getChildAt(0).requestFocus();
-                    return;
-                }
-            }
-            View next = current.focusSearch(direction);
-            if (PadNavigation.eligible(next) && next.isClickable()) next.requestFocus();
-        }
-
-        private Runnable faceAction(int button) {
-            View focused = getCurrentFocus();
-            // A/B/X/Y are code letters while the pairing keypad is active.
-            if (codeRow != null && codeRow.isShown() && focused != null && focused.getParent() == codeRow) {
-                return () -> enterCode.accept(button - PadNavigation.A);
-            }
-            if (button == PadNavigation.B) return this::cancel;
-            if (button != PadNavigation.A) return null;
-            if (!PadNavigation.eligible(focused)) ensureFocus();
-            View action = getCurrentFocus();
-            return () -> {
-                if (PadNavigation.eligible(action) && action.hasFocus()) action.performClick();
-            };
-        }
-
-        @Override public boolean dispatchKeyEvent(KeyEvent event) {
-            int key = event.getKeyCode() == KeyEvent.KEYCODE_DPAD_CENTER ? PadNavigation.A : mappedKey(event);
-            return navigation.key(event, key) || super.dispatchKeyEvent(event);
-        }
-
-        @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-            if (!PadNavigation.isStickMotion(event)) return super.dispatchGenericMotionEvent(event);
-            reportRemoteAxes(event, false);
-            navigation.motion(event);
-            return true;
-        }
-    }
-
     private TextView label(LinearLayout parent, String text, int size, int color, String font) {
         TextView view = new TextView(this);
         view.setText(text);
@@ -1164,12 +981,7 @@ public final class MainActivity extends Activity implements BridgeClient.Listene
     }
 
     private void styleButton(Button view, boolean primary) {
-        view.setFocusableInTouchMode(true);
-        if (Boolean.valueOf(primary).equals(view.getTag())) return;
-        view.setTag(primary);
-        view.setBackground(RemoteStyle.button(this, primary));
-        RemoteStyle.type(view, 14, primary ? RemoteStyle.DARK : RemoteStyle.INK, "sans-serif-medium");
-        view.setPadding(dp(10), 0, dp(10), 0);
+        RemoteStyle.styleButton(view, primary);
     }
 
     private int dp(int value) {

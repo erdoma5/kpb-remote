@@ -39,11 +39,16 @@ enum Wire {
     }
 
     enum DeviceAction: UInt8 {
-        case keyGuide = 1, streamControls, startMenuConfiguration
+        case keyGuide = 1, streamControls, startMenuConfiguration, equalKeySetup, voiceTapConfiguration
     }
 
     enum Status: UInt8 {
         case info, stopCapture, voiceFinished, inputPaused
+    }
+
+    enum ScreenStatus: UInt8 {
+        // Older receivers treat every nonzero status as terminal.
+        case info = 0, ended = 1, detailFailed = 2
     }
 
     static func secret() -> Data {
